@@ -40,11 +40,11 @@ On a planet the tiles lie on the six faces of `pulsar_solids::round`, in the pla
 
 ## Who treads on it
 
-Nothing in the engine says today where a foot or a wheel comes down. The sound of footsteps guesses its own strides (`audio/component/src/steps.rs`), the wheels know theirs, and grass has a third kind of row for what pushes it. That is one idea with three owners.
+Before this, nothing in the engine said where a foot or a wheel comes down: the sound of footsteps guessed its own strides, the wheels knew theirs, and grass has a third kind of row for what pushes it. That was one idea with three owners.
 
-New neutral contract, `crates/core/pulsar_treads`: a plugin registers what it has on the ground this step, each with a place, a shape, how it moves and what it weighs.
+The neutral contract, `crates/core/pulsar_treads`: a plugin registers what it has on the ground this step, each with a place, a shape, how it moves and what it weighs.
 
-- Gives: `pulsar.character` (feet, from its strides until animation says better), `pulsar.vehicles` (wheels), `pulsar.physics` (bodies that rest or roll).
+- Gives: the character controller of `pulsar.physics` (feet, from its strides until animation says better), `pulsar.vehicles` (wheels), `pulsar.audio` for a character that has no controller. Bodies that rest or roll come with step 3.
 - Takes: loose ground, footstep sounds (which then stop guessing), grass that is pushed aside.
 
 ## What the game feels
