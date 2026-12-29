@@ -1,0 +1,12 @@
+# loose_ground plugin translations - ja
+
+# Property categories (keyed by the English text)
+"Bounds": "範囲"
+"Ground": "地面"
+
+# Settings text (keyed by the English text)
+"Loose Ground": "柔らかい地面"
+"Snow, mud and sand that keep footprints and tracks": "足跡やわだちが残る雪、泥、砂"
+"Memory for Tracks (MB)": "跡のメモリ (MB)"
+"How much memory footprints and tracks may take, for each layer. 64 MB is about 3 km of footprints. Beyond that the oldest ones fill up again": "レイヤーごとに足跡やわだちが使えるメモリの量。64 MB で約 3 km 分の足跡になります。それを超えると古いものから埋まります"
+"Simulation": "シミュレーション"

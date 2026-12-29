@@ -1,0 +1,12 @@
+# loose_ground plugin translations - fr
+
+# Property categories (keyed by the English text)
+"Bounds": "Limites"
+"Ground": "Sol"
+
+# Settings text (keyed by the English text)
+"Loose Ground": "Sol meuble"
+"Snow, mud and sand that keep footprints and tracks": "Neige, boue et sable qui gardent les empreintes et les traces"
+"Memory for Tracks (MB)": "Mémoire des traces (Mo)"
+"How much memory footprints and tracks may take, for each layer. 64 MB is about 3 km of footprints. Beyond that the oldest ones fill up again": "Mémoire que les empreintes et les traces peuvent occuper, par couche. 64 Mo représentent environ 3 km d'empreintes. Au-delà, les plus anciennes se comblent"
+"Simulation": "Simulation"

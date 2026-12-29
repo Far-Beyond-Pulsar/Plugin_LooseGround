@@ -1,0 +1,12 @@
+# loose_ground plugin translations - zh-CN
+
+# Property categories (keyed by the English text)
+"Bounds": "边界"
+"Ground": "地面"
+
+# Settings text (keyed by the English text)
+"Loose Ground": "松软地面"
+"Snow, mud and sand that keep footprints and tracks": "会留下脚印和车辙的雪、泥和沙"
+"Memory for Tracks (MB)": "痕迹内存 (MB)"
+"How much memory footprints and tracks may take, for each layer. 64 MB is about 3 km of footprints. Beyond that the oldest ones fill up again": "每一层的脚印和车辙可占用的内存。64 MB 约为 3 公里的脚印。超出后，最旧的痕迹会重新填平"
+"Simulation": "模拟"
