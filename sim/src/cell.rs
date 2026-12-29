@@ -2,12 +2,13 @@
 
 /// Heights and depths are in 1/64 mm.
 pub const MM: i32 = 64;
-/// A cell's side: 3.125 cm.
-pub const CELL: i32 = 2_000;
+/// A cell's side: 2.5 cm, a quarter of the smallest terrain block, so that no
+/// cell lies over two blocks.
+pub const CELL: i32 = 1_600;
 /// Cells along a tile: 2 m.
 pub const SIDE: usize = 64;
 
-/// What lies on 3.125 x 3.125 cm of ground: 4 bytes.
+/// What lies on 3.125 x 2.5 cm of ground: 4 bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Cell {

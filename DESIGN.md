@@ -22,10 +22,10 @@ Ours has to do more than the first: several players far apart, a server without 
 
 ## State
 
-- **Near: cells of 3.125 cm**, in tiles of 64 x 64 (2 m), only where something disturbed the ground. A cell is 4 bytes: how much stuff, how firm it is, how wet it is. A tile is 16 KB, so 1 km of trail a tile wide is 500 tiles, 8 MB.
+- **Near: cells of 2.5 cm**, a quarter of the smallest terrain block, so that none lies over two blocks, in tiles of 64 x 64 (1.6 m), only where something disturbed the ground. A cell is 4 bytes: how much stuff, how firm it is, how wet it is. A tile is 16 KB, so 1 km of trail a tile wide is 625 tiles, 10 MB.
 - **Far, and undisturbed: no state.** How deep it lies at a place is a function of the level's rule or of the weather's account for that area (cells of about 200 km on a planet), its height, its slope and its shelter. The same function runs on the processor and the graphics card.
 - A tile starts as what the function gives. It is dropped again when what fell or blew has made it the same as the function within what one can see.
-- Tiles have a memory limit in settings. Over it, the oldest far from any player go to cells of 12.5 cm (1 KB), then are dropped.
+- Tiles have a memory limit in settings. Over it, the oldest far from any player go to cells of 10 cm (1 KB), then are dropped.
 - **Whole numbers only**, as in `fluids_sim`: what leaves one cell enters another exactly, any order of work gives the same result, and two machines agree.
 
 On a planet the tiles lie on the six faces of `pulsar_solids::round`, in the planet's own frame, so they turn with it.
@@ -58,6 +58,17 @@ The loose layer does not collide. A foot stands on the solid ground, or higher w
 - The two overlap for a few metres, where the near surface sinks to nothing.
 - Not in the first version: the layer in the ray tracing scene. Up to 20 cm it matters little. Dunes are ground, so they are in it.
 
+### On a world of blocks
+
+The same state, two looks, chosen by the surface of the ground (the terrain component's `Blocks` or `Smooth`), and a setting for the rest.
+
+- **Smooth:** the top is one surface through the cells, as above.
+- **Blocks:** each cell is a small cube, 2.5 cm wide and as high as a whole number of 2.5 cm steps, so a footprint in snow is a print of small cubes. Four of them make a block's side, so the two never cut into each other. The stored amount keeps its full precision: only what is drawn is rounded.
+- **Marks stay in the layer. Holes are the terrain's.** Feet, wheels, drifts, puddles and thin ice are in the loose layer. A blast, a dig or a slide that moves more than the layer holds changes real blocks, through the same calls a script digs with, and the layer over them goes with them.
+- Snow on roofs and in trees is the layer on what is solid there, so it needs nothing of its own.
+
+Both looks are made with the first picture (step 4) and shown side by side.
+
 ## What scales with what
 
 | Cost | Grows with |
@@ -79,6 +90,6 @@ The loose layer does not collide. A foot stands on the solid ground, or higher w
 
 ## Open
 
-- The height of the ground at 3 cm: `pulsar_solids` columns are asked for once a tile, at 12.5 cm, and filled in between. Blocks of 10 cm need their own cells. To measure.
+- The height of the ground at 2.5 cm: `pulsar_solids` columns are asked for once a tile, at 10 cm. Between them smooth ground is filled in and blocks are level, so every cell of a block gives the block's own top. To measure.
 - Snow on mud needs two layers in one tile. The first version has one substance a place.
 - Shared play: each machine presses the same treads and gets the same cells, if the treads themselves are shared. Whether that is enough, or tiles must be sent, is to be tested.
