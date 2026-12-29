@@ -23,6 +23,7 @@ Add a `LooseGroundComponent`:
 | `firmness`, `wetness` | from loose to packed, from dry to soaked |
 | `look` | Smooth: one surface. Cubes: small cubes of 2.5 cm, for a world of blocks |
 | `bounded`, `size` | only in a box around the object |
+| `follows_weather` | on: where the level has a weather, that decides how much of it lies and how wet it is. `depth` is then the most that lies, and `firmness` the least |
 
 It lies on the highest thing at each place: on a roof, and not under it. It fills hollows and steps that are lower than
 it is deep, and there is less of it where the ground is too steep to hold it. Characters with a controller and vehicles
@@ -35,12 +36,33 @@ A saved game, and a server that keeps its world, have the marks in objects of th
 there: once the level has another substance or depth there, they are gone. What still slid as it was saved stays where it
 was until somebody treads there.
 
+## The weather
+
+A level whose sky has a weather (`pulsar_air::weather`) does the rest by itself:
+
+| What | What the weather does to it |
+|---|---|
+| Snow | lies on the cold heights and not below, gets deeper as it falls, melts by 4 kg/m² a day for each degree over freezing. Above where a summer's day thaws it lies all year |
+| Mud | is wet after rain, dries in sun and wind until it holds a foot, and is as hard when it freezes |
+| Sand | is wet while it rains |
+| Marks in all of them | fill up by as much as falls or blows into them: a storm covers tracks in dry sand and cold snow |
+
+Nobody simulates ground that nobody is near. An account at each corner of squares 1.6 km wide (`weathered`) begins as
+the weather has the wide land, adds what falls, melts and dries while somebody is there, and goes back to the land's
+mean in two days. What lies where nobody trod follows from it and from the height, by one function that the processor
+(`helio_loose_ground_api::weather`) and the shaders (`loose_ground_weather.wgsl`) share, so snow lies on the same
+heights near by and from orbit. A tile with marks remembers the account it was last looked after with, and is given the
+difference when somebody comes within about 100 m.
+
+The weather's time counts, not the game's (`Weather::runs`): with the weather at a thousandfold, tracks fill as fast. In
+the editor nothing runs, and the ground is as the land's weather has it.
+
 ## The crates
 
 | Crate | What |
 |---|---|
 | `sim/` (`loose_ground_sim`) | the ground itself: cells of 2.5 cm in whole numbers, pressed, sliding, at rest. No engine, no dependency |
-| `component/` (`loose_ground_component`) | the component, where a cell is on flat ground and on a planet (`place`), what lies where nobody trod (`site`), the runs beside the game (`marks`), what a saved game has of them (`kept`), and what lies around who looks (`shown`) |
+| `component/` (`loose_ground_component`) | the component, where a cell is on flat ground and on a planet (`place`), what lies where nobody trod (`site`), what the weather did to it (`weathered`), the runs beside the game (`marks`), what a saved game has of them (`kept`), and what lies around who looks (`shown`) |
 | `api/` (`helio-loose-ground-api`) | what the scene tells a renderer: the layers, and patches of samples around the eye in levels, each twice as coarse as the one before |
 | `feature/` (`helio-pass-loose-ground`) | draws them: a surface near the eye, and a cover over everything that is open to the sky |
 | `.` (`loose_ground_plugin`) | the root: registers the component, its systems, its settings and, with the feature `gpu`, what draws it |
@@ -62,7 +84,10 @@ The shaders take their look and their shape from the same places (`loose_ground_
 `loose_ground_patches.wgsl`) and know places from the eye alone (`loose_ground_place.wgsl`), so a footprint on a planet
 of the Earth's size is where it should be to a hundredth of a millimetre.
 
-What is not there yet: rays do not see the cover, only the surface near by, and the ground under a planet that spins has
+From further than 30 km only the cover is drawn, over all six faces of a planet, from a map of the land's weather of
+49 x 49 places a face that is read a row a frame.
+
+What is not there yet: a sunny slope melts no sooner than a shady one, rays do not see the cover, only the surface near by, and the ground under a planet that spins has
 no motion for it.
 
 A layer nobody treads on costs a look at the list of treads each frame. Everything else is worked out by a job beside

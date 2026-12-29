@@ -1,6 +1,6 @@
 # Loose ground: mud, snow, sand and what moves them
 
-Design note, 29 December 2026. Steps 1 to 4 are built, but for what steps 3 and 4 say is open. It answers plan rows 7 (first version: footprints, ruts, trails), 9 (weather on the ground) and 10 (storms and dunes). Read `helio-architecture` before building any of it.
+Design note, 29 December 2026. Steps 1 to 6 are built, but for what steps 3 and 4 say is open. It answers plan rows 7 (first version: footprints, ruts, trails), 9 (weather on the ground) and 10 (storms and dunes). Read `helio-architecture` before building any of it.
 
 ## What it is
 
@@ -23,7 +23,7 @@ Ours has to do more than the first: several players far apart, a server without 
 ## State
 
 - **Near: cells of 2.5 cm**, a quarter of the smallest terrain block, so that none lies over two blocks, in tiles of 64 x 64 (1.6 m), only where something disturbed the ground. A cell is 4 bytes: how much stuff, how firm it is, how wet it is. A tile is 16 KB, so 1 km of trail a tile wide is 625 tiles, 10 MB.
-- **Far, and undisturbed: no state.** How deep it lies at a place is a function of the level's rule or of the weather's account for that area (cells of about 200 km on a planet), its height, its slope and its shelter. The same function runs on the processor and the graphics card.
+- **Far, and undisturbed: no state.** How deep it lies at a place is a function of the level's rule or of the weather's account for that area (as wide as the weather's own cells, and 1.6 km near who is there), its height, its slope and its shelter. The same function runs on the processor and the graphics card.
 - A tile starts as what the function gives. It is dropped again when what fell or blew has made it the same as the function within what one can see.
 - Tiles have a memory limit in settings. Over it, the oldest far from any player go to cells of 10 cm (1 KB), then are dropped.
 - **Whole numbers only**, as in `fluids_sim`: what leaves one cell enters another exactly, any order of work gives the same result, and two machines agree.
@@ -85,7 +85,7 @@ Both looks are made with the first picture (step 4) and shown side by side.
 3. The component and its rule (what, how deep, where), tiles, the limit, saving, the character that is slowed (`pulsar_treads::soft`). As built: `README.md`.
 4. The near surface and the far cover. As built: `README.md`, "How it is drawn". Open: an example level (a snow field, a mud track, a beach).
 5. Wheels: grip, drag, ruts.
-6. Weather (row 9), with the weather thread's accounts.
+6. Weather (row 9), from `pulsar_air::weather`. As built: `README.md`, "The weather". Open: slopes in the sun melt first; rain and snow that fall on one place while the eye is above the clouds.
 7. Wind, storms, dunes (row 10).
 
 ## Open

@@ -620,14 +620,15 @@ fn snow_falls_on_prints_and_wind_fills_them() {
     site.turn(&mut field);
     let after = site.lower(&field);
     assert!((after - deep).abs() <= 6, "{deep} mm, then {after} mm");
-    site.since.filled += 10 * MM as u32;
-    site.turn(&mut field);
-    let half = site.lower(&field);
-    assert!((half - deep / 2).abs() <= deep / 6, "{half} of {deep} mm");
-    for _ in 0..40 {
-        site.since.filled += 5 * MM as u32;
+    // In small steps or at once, it gets less deep by what came into it.
+    for step in [10, 10, 20] {
+        site.since.filled += step * MM as u32;
         site.turn(&mut field);
     }
+    let less = site.lower(&field);
+    assert!((after - less - 40).abs() <= 15, "{less} of {after} mm");
+    site.since.filled += 2 * deep as u32 * MM as u32;
+    site.turn(&mut field);
     assert_eq!(field.tiles().count(), 0, "nothing is left to see");
 }
 

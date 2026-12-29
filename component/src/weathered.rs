@@ -180,6 +180,7 @@ impl Skies {
     }
 
     /// Metres deep that a kg/m² of it lies.
+    #[cfg(feature = "gpu")]
     pub fn deep(&self) -> f32 {
         let all = self.cover;
         let load = f32::from(all.amount) / (1000 * MM) as f32 * FIRMEST as f32;

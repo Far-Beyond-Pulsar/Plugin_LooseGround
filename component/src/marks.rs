@@ -744,11 +744,14 @@ pub fn update(ctx: &mut SystemContext<'_>) {
         if let Some(treads) = pulsar_treads::of(world) {
             treads.read(&mut { seen }, |tread| trod.push(*tread));
         }
-        let mut looks: Vec<DVec3> = trod.iter().map(|tread| tread.at).collect();
         #[cfg(feature = "gpu")]
-        if let Some(shown) = world.get::<crate::shown::Shown>(instance) {
-            looks.extend(shown.eyes());
-        }
+        let eyes = (world.get::<crate::shown::Shown>(instance).iter())
+            .flat_map(|shown| shown.eyes())
+            .collect::<Vec<DVec3>>();
+        // Without a renderer nobody looks, and marks wait for who treads near them.
+        #[cfg(not(feature = "gpu"))]
+        let eyes = [];
+        let looks: Vec<DVec3> = trod.iter().map(|tread| tread.at).chain(eyes).collect();
         let seconds = ctx.delta_seconds;
         let skies = weathered::skies(world, instance, &recipe, &place, &looks, seconds);
         if let Some(mut marks) = world.get_mut::<Marks>(instance) {
