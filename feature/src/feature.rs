@@ -31,6 +31,7 @@ impl Feature for LooseGroundFeature {
                 "Passes: Geometry",
                 "Snow, mud and sand near the eye, as a surface over the ground with the footprints and tracks in it.",
                 move |build| {
+                    helio_frame_api::wind::request(build)?;
                     let view = helio_frame_api::view::view_of(build.env);
                     let frame = build.env.shared(SharedFrame::default).clone();
                     build.graph.add_pass(Box::new(SurfacePass::new(frame, view, reach)));
@@ -47,6 +48,7 @@ impl Feature for LooseGroundFeature {
                 "Passes: Geometry",
                 "The colour of snow, mud or sand on everything that is open to the sky.",
                 |build| {
+                    helio_frame_api::wind::request(build)?;
                     let frame = build.env.shared(SharedFrame::default).clone();
                     build.graph.add_pass(Box::new(CoverPass::new(frame)));
                     Ok(())

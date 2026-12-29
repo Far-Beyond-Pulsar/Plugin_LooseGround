@@ -1,6 +1,8 @@
 //!use helio_prelude
 //!use loose_ground_place
 //!use loose_ground_look
+//!use frame_wind
+//!use loose_ground_flies
 //!use loose_ground_table
 //!use loose_ground_weather
 //! What lies on everything that is open to the sky, by colour: the ground too
@@ -18,6 +20,7 @@
 @group(0) @binding(6) var extra_tex: texture_2d<f32>;
 @group(0) @binding(7) var velocity_tex: texture_2d<f32>;
 @group(0) @binding(8) var<storage, read> loose_lands: array<vec4<f32>>;
+@group(0) @binding(9) var<storage, read> wind: FrameWind;
 
 const SAMPLES: i32 = 67;
 /// `SURFACE_FLAG_TWO_SIDED` of the frame's surface: leaves and grass.
@@ -75,7 +78,8 @@ fn fs_main(@builtin(position) clip: vec4<f32>) -> Covered {
     let what = loose_lies(lies);
     let normal = normalize(textureLoad(normal_tex, pixel, 0).xyz);
     let wide = max(away * 2.0 / (cameras[0].proj[1].y * loose_layer.screen.y) / 0.025, 1e-3);
-    let look = loose_look(loose_layer.stuff, what, cell, on - whole, wide);
+    let flies = loose_flies(wind, loose_layer.stuff, what, world, spot.up, wide * 0.025);
+    let look = loose_under(loose_look(loose_layer.stuff, what, cell, on - whole, wide), loose_layer.stuff, flies);
     // Less on what leans, none on what is upright.
     let level_part = smoothstep(0.35, 0.65, dot(normal, spot.up));
     let grain = loose_grain(cell, 5u) * clamp(2.0 / wide - 1.0, 0.0, 1.0);

@@ -73,8 +73,7 @@ fn cube_tint(cell: vec2<i32>, wide: u32, pixel_wide: f32) -> f32 {
 
 /// The surface of `lies` at `there`, its top leaning as `shape`. `level`: of
 /// the patch it is from; `pixel_wide`: how many cells a pixel is.
-fn loose_shown(there: LoosePlace, shape: vec3<f32>, lies: LooseLies, cell: vec2<i32>, part: vec2<f32>, level: u32, pixel_wide: f32) -> SurfaceData {
-    let look = loose_look(loose_layer.stuff, lies, cell, part, pixel_wide);
+fn loose_shown(there: LoosePlace, shape: vec3<f32>, look: LooseLook, cell: vec2<i32>, level: u32, pixel_wide: f32) -> SurfaceData {
     let lean = normalize(there.along_a) * look.lean.x + normalize(there.along_b) * look.lean.y;
     let normal = normalize(shape - (lean - shape * dot(lean, shape)));
     var tint = 1.0;

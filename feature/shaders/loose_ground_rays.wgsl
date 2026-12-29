@@ -252,7 +252,9 @@ fn loose_nearest(@builtin(global_invocation_id) id: vec3<u32>) {
     let whole = floor(on);
     let metres = loose_layer.cell * select(loose_layer.eye.w, 1.0, loose_layer.eye.w == 0.0);
     let told = max(scene_ray_footprint(ray, hit.t) / metres, 1e-3);
-    let surface = loose_shown(there, shape, lies, f.cell + vec2<i32>(whole), on - whole, hit.level, told);
+    let cell = f.cell + vec2<i32>(whole);
+    let look = loose_look(loose_layer.stuff, lies, cell, on - whole, told);
+    let surface = loose_shown(there, shape, look, cell, hit.level, told);
     stream_hits[row] = scene_nearest(tracer.x, max(hit.t, 1e-6), false, 0u, 0u, 0u);
     stream_surfaces[row] = scene_surface_pack(surface, shape);
 }

@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use helio_core::compile::Compiling;
 use helio_core::gpu_cache::BindGroupSlot;
-use helio_core::graph::ports::{Io, Opt, Port, PortDecl, Ports, Texture, Value};
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
 use helio_core::shader::ShaderSnippet;
 use helio_core::{
     PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult, ViewDescription,
 };
 use helio_frame_api::gbuffer::{self, GBufferTargets};
+use helio_frame_api::wind;
 use helio_loose_ground_api::{Layer, LOOSE_LAYERS, QUADS};
 
 use crate::frame::{Reach, SharedFrame};
@@ -31,7 +32,14 @@ pub(crate) const TABLE: ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use loose_ground_table",
     "../shaders/loose_ground_table.wgsl"
 );
-pub(crate) const SURFACE_SNIPPETS: [ShaderSnippet; 6] = [
+/// What the wind drives along over it (`loose_ground_flies.wgsl`).
+pub(crate) const FLIES: ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use loose_ground_flies",
+    "../shaders/loose_ground_flies.wgsl"
+);
+pub(crate) const SURFACE_SNIPPETS: [ShaderSnippet; 8] = [
+    wind::SNIPPET,
+    FLIES,
     gbuffer::SURFACE_SNIPPET,
     gbuffer::OUTPUT_SNIPPET,
     gbuffer::MOTION_SNIPPET,
@@ -43,7 +51,8 @@ pub(crate) const WEATHER: ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use loose_ground_weather",
     "../shaders/loose_ground_weather.wgsl"
 );
-pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 4] = [PLACE, LOOK, TABLE, WEATHER];
+pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 6] =
+    [PLACE, LOOK, TABLE, WEATHER, wind::SNIPPET, FLIES];
 
 /// Squares along a quarter of a patch, which one draw is.
 const HALF: u16 = QUADS as u16 / 2;
@@ -90,6 +99,7 @@ pub struct SurfacePorts {
     targets: GBufferTargets,
     depth: Port<Texture>,
     layers: Opt<Value<Vec<Arc<Layer>>>>,
+    wind: Port<Buffer>,
 }
 
 impl Ports for SurfacePorts {
@@ -98,6 +108,7 @@ impl Ports for SurfacePorts {
             targets: GBufferTargets::declare(io),
             depth: io.draw("depth", gbuffer::DEPTH),
             layers: io.payload(LOOSE_LAYERS),
+            wind: io.optional(wind::FRAME.name, wind::FRAME),
         }
     }
 }
@@ -147,6 +158,7 @@ impl SurfacePrograms {
                 buffer_entry(1, both, wgpu::BufferBindingType::Uniform),
                 buffer_entry(2, both, READ),
                 buffer_entry(3, both, READ),
+                buffer_entry(4, wgpu::ShaderStages::FRAGMENT, READ),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -285,6 +297,7 @@ impl RenderPass for SurfacePass {
             return Ok(());
         };
         let camera = ctx.camera;
+        let wind = ctx.buffer(self.io.wind);
         let views = self.io.targets.ports().map(|port| ctx.view(port));
         let attachments = views.each_ref().map(|view| {
             Some(wgpu::RenderPassColorAttachment {
@@ -320,7 +333,7 @@ impl RenderPass for SurfacePass {
                 device,
                 &programs.layout,
                 "loose ground surface",
-                &[camera, &layer.uniform, &layer.draws, &layer.samples],
+                &[camera, &layer.uniform, &layer.draws, &layer.samples, &wind],
             );
             let kind = usize::from(layer.cubes);
             let (indices, count) = &programs.indices[kind];
@@ -342,6 +355,7 @@ pub struct CoverPorts {
     normal: Port<Texture>,
     extra: Port<Texture>,
     velocity: Port<Texture>,
+    wind: Port<Buffer>,
 }
 
 impl Ports for CoverPorts {
@@ -353,6 +367,7 @@ impl Ports for CoverPorts {
             normal: io.read(gbuffer::NORMAL.name, gbuffer::NORMAL),
             extra: io.read(gbuffer::EXTRA.name, gbuffer::EXTRA),
             velocity: io.read(gbuffer::VELOCITY.name, gbuffer::VELOCITY),
+            wind: io.optional(wind::FRAME.name, wind::FRAME),
         }
     }
 }
@@ -387,7 +402,7 @@ impl CoverPrograms {
             },
             count: None,
         }));
-        entries.push(buffer_entry(8, fragment, READ));
+        entries.extend([8, 9].map(|binding| buffer_entry(binding, fragment, READ)));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("loose ground cover"),
             entries: &entries,
@@ -500,6 +515,7 @@ impl RenderPass for CoverPass {
             return Ok(());
         };
         let (camera, device) = (ctx.camera, ctx.device);
+        let wind = ctx.buffer(self.io.wind);
         let targets = [self.io.albedo, self.io.orm].map(|port| ctx.view(port));
         let reads = [
             self.io.depth,
@@ -532,12 +548,12 @@ impl RenderPass for CoverPass {
         for (id, layer) in &frame.layers {
             let buffers = [camera, &layer.uniform, &layer.table, &layer.samples];
             let buffers = buffers.map(|buffer| buffer.as_entire_binding());
-            let lands = layer.lands.as_entire_binding();
+            let rest = [&layer.lands, &wind].map(|buffer| buffer.as_entire_binding());
             let views = reads
                 .each_ref()
                 .map(|view| wgpu::BindingResource::TextureView(view));
             let entries: Vec<_> = (0..)
-                .zip(buffers.into_iter().chain(views).chain([lands]))
+                .zip(buffers.into_iter().chain(views).chain(rest))
                 .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
                 .collect();
             let group = self.groups.entry(*id).or_default().get(

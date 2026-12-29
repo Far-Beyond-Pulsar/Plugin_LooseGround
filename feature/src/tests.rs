@@ -351,6 +351,99 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
+/// Dry sand flies in a strong wind and in no other, in streaks that go with the air; wet
+/// sand, mud and what is far away have none.
+#[test]
+fn sand_flies_in_a_storm_and_goes_with_it() {
+    let Some((device, queue)) = gpu() else { return };
+    let source = "//!use helio_prelude
+//!use loose_ground_place
+//!use loose_ground_look
+//!use frame_wind
+//!use frame_wind_resolve
+//!use loose_ground_flies
+struct Ask { wind: f32, wet: f32, stuff: f32, wide: f32, time: f32, moved: f32, _a: f32, _b: f32 }
+@group(0) @binding(0) var<uniform> loose_layer: LooseLayer;
+@group(0) @binding(1) var<storage, read> ask: Ask;
+@group(0) @binding(2) var<storage, read_write> found: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let blows = vec3<f32>(ask.wind, 0.0, 0.0);
+    let row = WindRow(blows, 0.6, blows, 20.0, vec3<f32>(0.0), 0u);
+    // Far from the world's origin.
+    let frame = WindFrame(vec3<i32>(-6371000, 40, 900), ask.time, vec3<f32>(0.25), 0.1);
+    let wind = wind_frame(row, frame, ask.time);
+    let at = vec3<f32>(f32(id.x % 64u) * 0.1 + ask.moved, 0.0, f32(id.x / 64u) * 0.1);
+    let flies = loose_flies(wind, u32(ask.stuff), LooseLies(0.1, 0.0, ask.wet), at, vec3<f32>(0.0, 1.0, 0.0), ask.wide);
+    found[id.x] = vec4<f32>(flies, 0.0, 0.0, loose_layer.cell);
+}";
+    let snippets = [
+        crate::pass::PLACE,
+        crate::pass::LOOK,
+        helio_frame_api::wind::SNIPPET,
+        helio_frame_api::wind::RESOLVE_SNIPPET,
+        crate::pass::FLIES,
+    ];
+    let layer = vec![0u8; std::mem::size_of::<crate::frame::GpuLayer>()];
+    let flies = |ask: [f32; 6]| -> Vec<f32> {
+        let mut all = [0.0f32; 8];
+        all[..6].copy_from_slice(&ask);
+        let data = answers(
+            (&device, &queue),
+            (source, &snippets),
+            [&layer, bytemuck::cast_slice(&all)],
+            64 * 64,
+            16,
+        );
+        let rows = bytemuck::cast_slice::<u8, glam::Vec4>(&data).iter();
+        rows.map(|row| row.x).collect()
+    };
+    let mean = |all: &[f32]| all.iter().sum::<f32>() / all.len() as f32;
+    let apart = |all: &[f32], other: &[f32]| {
+        let off: Vec<f32> = all.iter().zip(other).map(|(a, b)| (a - b).abs()).collect();
+        mean(&off)
+    };
+    const SAND: f32 = 2.0;
+    let storm = flies([18.0, 0.0, SAND, 0.01, 3.0, 0.0]);
+    let part = mean(&storm);
+    assert!((0.1..0.8).contains(&part), "{part} of the ground");
+    let lines = storm.chunks(64);
+    let ways = [
+        lines
+            .clone()
+            .flat_map(|line| line.windows(4))
+            .map(|w| (w[0] - w[3]).abs())
+            .sum::<f32>(),
+        (0..61 * 64)
+            .map(|n| (storm[n] - storm[n + 3 * 64]).abs())
+            .sum::<f32>(),
+    ];
+    assert!(
+        ways[1] > 1.3 * ways[0],
+        "drawn out along the wind: {ways:?}"
+    );
+    // A tenth of a second later all of it is 1.8 m further.
+    let later = flies([18.0, 0.0, SAND, 0.01, 3.1, 1.8]);
+    let stood = flies([18.0, 0.0, SAND, 0.01, 3.1, 0.0]);
+    let (went, stood) = (apart(&storm, &later), apart(&storm, &stood));
+    assert!(went < 0.02 && stood > 5.0 * went, "{went}, {stood}");
+    // From far away the same, without the streaks.
+    let far = flies([18.0, 0.0, SAND, 5.0, 3.0, 0.0]);
+    assert!((mean(&far) - part).abs() < 0.12, "{} {part}", mean(&far));
+    let none = [
+        [3.0, 0.0, SAND, 0.01, 3.0, 0.0],
+        [18.0, 0.6, SAND, 0.01, 3.0, 0.0],
+        [18.0, 0.0, 1.0, 0.01, 3.0, 0.0],
+    ];
+    for ask in none {
+        assert_eq!(
+            flies(ask).iter().fold(0.0, |a: f32, b| a.max(*b)),
+            0.0,
+            "{ask:?}"
+        );
+    }
+}
+
 /// Places near the eye from the shaders' 32 bits, against 64: on flat ground
 /// far from the origin and round a planet of the Earth's size, in the middle
 /// of a face, near its corner and over its edge.
@@ -809,7 +902,14 @@ fn drawn(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        let buffers = [camera, &shown.uniform, &shown.draws, &shown.samples];
+        // Still air.
+        let wind = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: helio_frame_api::wind::FRAME_BYTES,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let buffers = [camera, &shown.uniform, &shown.draws, &shown.samples, &wind];
         let entries: Vec<_> = (0..)
             .zip(buffers)
             .map(|(binding, buffer)| wgpu::BindGroupEntry {

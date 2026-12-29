@@ -4,6 +4,8 @@
 //!use frame_motion
 //!use loose_ground_place
 //!use loose_ground_look
+//!use frame_wind
+//!use loose_ground_flies
 //!use loose_ground_patches
 //! The top of the loose ground near the eye, in the G-buffer: a quarter of a
 //! patch a draw, one surface through the middles of its cells
@@ -24,6 +26,7 @@ struct LooseDraw {
 @group(0) @binding(2) var<storage, read> draws: array<LooseDraw>;
 /// `Sample`s: the top, and what lies there.
 @group(0) @binding(3) var<storage, read> samples: array<vec2<u32>>;
+@group(0) @binding(4) var<storage, read> wind: FrameWind;
 
 /// Squares along a quarter.
 const HALF: i32 = 32;
@@ -207,9 +210,13 @@ fn shaded(in: LooseVertex, there: LoosePlace, shape: vec3<f32>, pixel_wide: f32)
     let cell = f.cell + vec2<i32>(whole);
     let lies = LooseLies(in.lies.x, in.lies.y, in.lies.z);
     let level = draws[in.draw].level_face & 0xffu;
-    var surface = loose_shown(there, shape, lies, cell, on - whole, level, pixel_wide);
+    let flies = loose_flies(wind, loose_layer.stuff, lies, in.world, there.up, pixel_wide * 0.025);
+    let look = loose_under(loose_look(loose_layer.stuff, lies, cell, on - whole, pixel_wide), loose_layer.stuff, flies);
+    var surface = loose_shown(there, shape, look, cell, level, pixel_wide);
     surface.ao = in.lies.w;
-    let before = cameras[0].prev_view_proj * vec4<f32>(in.world, 1.0);
+    // Where grains hide the ground, what is seen there came with the air.
+    let came = select(vec3<f32>(0.0), wind.scales[0].moved * wind.scales[0].size, flies > 0.3);
+    let before = cameras[0].prev_view_proj * vec4<f32>(in.world - came, 1.0);
     let motion = gbuffer_motion(cameras[0].proj, cameras[0].view, in.clip.xy, in.clip.z, in.world, before, loose_layer.screen, 0u);
     return gbuffer_output(surface, GBUFFER_TAG_PLAIN, motion);
 }
