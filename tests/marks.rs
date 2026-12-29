@@ -22,7 +22,7 @@ use pulsar_solids::{
     ChangeLog, ColumnArea, Owner, PlacedSource, Placement, Region, SolidColumns, SolidSource,
     SolidsRegistration,
 };
-use pulsar_treads::soft::SoftGrounds;
+use pulsar_treads::soft::{Foot, SoftGrounds};
 use pulsar_treads::{Kind, Tread};
 use pulsar_world_registry::ComponentRuntimeState;
 use pulsar_world_registry::attach_value;
@@ -322,7 +322,14 @@ fn walkers_are_told_how_far_they_sink() {
     };
     let mut level = Level::new(layer, None, false);
     let print = DVec3::splat(0.8).with_y(0.0);
-    let soft = |level: &Level, at: DVec3| SoftGrounds::of(&level.world).at(at, 35_000.0);
+    let soft = |level: &Level, place: DVec3| {
+        let foot = Foot {
+            place,
+            normal: Vec3::Y,
+            pascals: 35_000.0,
+        };
+        SoftGrounds::of(&level.world).at(&foot, &|| true)
+    };
     let sinks = |level: &Level, at: DVec3| soft(level, at).map(|soft| soft.sinks);
     assert_eq!(sinks(&level, print), None, "nobody trod there yet");
     level.foot(print, Vec3::Y, Vec3::X);

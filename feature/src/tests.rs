@@ -1159,3 +1159,74 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         .filter(|(a, b)| (**a - **b).abs() > 0.02);
     assert!(off.count() < 4, "they moved");
 }
+
+/// A foot is told of the puddle, and of the ice on it, that is drawn there.
+#[test]
+fn a_foot_finds_the_puddle_that_is_drawn() {
+    use glam::DVec3;
+    use helio_loose_ground_api::wet::WetGround;
+
+    let Some((device, queue)) = gpu() else { return };
+    // The bindings that `ice_at` is written with, and the pass's own code.
+    let apply = include_str!("../shaders/wet_ground_apply.wgsl");
+    let from = apply.find("const ICE:").expect("where the ice begins");
+    let to = apply.find("@fragment").expect("where it ends");
+    let source = format!(
+        "//!use helio_prelude
+//!use loose_ground_noise
+//!use wet_ground
+@group(0) @binding(0) var<uniform> wet: WetFrame;
+@group(0) @binding(1) var<storage, read> ask: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> found: array<vec2<f32>>;
+{}
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let at = ask[id.x];
+    let spot = wet_spot(wet, at.xyz);
+    found[id.x] = vec2<f32>(wet_pool(wet, spot, 0.0, at.w, 1.0), ice_at(spot, 0.0).x);
+}}",
+        &apply[from..to]
+    );
+    let anchor = DVec3::new(40.0, 6_371_000.0, -90.0);
+    let wet = WetGround {
+        film: 1.0,
+        stands: 0.8,
+        ice: 0.5,
+        rain: 0.0,
+        anchor,
+        at: [0.25, -0.375],
+        cell: [7, -5_000_000_000],
+        ways: [DVec3::X * 4.0, DVec3::Z * 4.0],
+        up: DVec3::Y,
+    };
+    let origin = anchor + DVec3::new(-20.0, 0.0, 31.5);
+    let row = crate::wet::WetFrame::of(&wet, origin);
+    let asks: Vec<glam::Vec4> = (0..64 * 64)
+        .map(|n: i32| {
+            let at = DVec3::new(f64::from(n % 64), 0.0, f64::from(n / 64)) * 1.37;
+            at.as_vec3().extend(if n % 5 == 0 { 0.99 } else { 1.0 })
+        })
+        .collect();
+    let data = answers(
+        (&device, &queue),
+        (&source, &crate::wet::APPLY_SNIPPETS),
+        [bytemuck::bytes_of(&row), bytemuck::cast_slice(&asks)],
+        64 * 64,
+        8,
+    );
+    let drawn: &[[f32; 2]] = bytemuck::cast_slice(&data);
+    let mut pools = 0;
+    for (ask, [pool, ice]) in asks.iter().zip(drawn) {
+        let place = origin + ask.truncate().as_dvec3();
+        let told = wet.stands(place, ask.w);
+        assert!(
+            (told.pool - pool).abs() < 0.01,
+            "{told:?}, {pool} at {place}"
+        );
+        if *pool > 0.0 {
+            pools += 1;
+            assert!((told.ice - ice).abs() < 0.01, "{told:?}, {ice} at {place}");
+        }
+    }
+    assert!(pools > 500, "{pools}");
+}

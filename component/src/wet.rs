@@ -5,16 +5,18 @@
 //! hollows once the film runs off, or where snow melts. Both dry as open water does, and what
 //! stands freezes from its top down and thaws again. They are of the place around whoever looks, and begin again as the weather has it when that one is elsewhere.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
 use glam::DVec3;
-use helio_loose_ground_api::wet::CELL;
+use helio_loose_ground_api::wet::{self, CELL};
 use pulsar_air::weather::Weather;
 use pulsar_scene_model::Transient;
 use pulsar_scenedb::phase::SimulateA;
 use pulsar_scenedb::{Entity, Subsystem, World};
 use pulsar_solids::map::{Grid, Land};
+use pulsar_treads::soft::{Foot, Sky, Soft, SoftGround};
 
 use crate::weathered;
 
@@ -122,19 +124,29 @@ pub struct Wet {
     pub ice: f32,
     /// mm an hour that fall.
     pub rain: f32,
+    /// It is what this machine shows, and not only where another player is.
+    is_shown: bool,
+    /// Where the account began that it is of.
+    from: DVec3,
     land: Land,
     grid: Grid,
 }
 
-/// Keeps the accounts, in a game and while a level is edited: there they are what the weather
-/// that stands still leaves.
+/// The accounts of one place.
 #[derive(Default)]
-pub struct WetGround {
+struct Account {
     water: Water,
     /// Where it is of, and what the weather was there last.
     begun: Option<(DVec3, Weather)>,
     grid: Option<(Land, Grid)>,
     told: Option<Entity>,
+}
+
+/// Keeps the accounts, in a game and while a level is edited: there they are what the weather
+/// that stands still leaves. A server has one for each place where players are.
+#[derive(Default)]
+pub struct WetGround {
+    accounts: Vec<Account>,
     last: Option<Instant>,
 }
 
@@ -159,9 +171,18 @@ fn land(world: &World, eye: DVec3) -> Land {
     nearest.1
 }
 
-impl WetGround {
-    pub const NAME: &'static str = "pulsar.loose_ground.wet";
+/// Those of `eyes` that are not in the place of one before them.
+fn places(eyes: impl Iterator<Item = DVec3>) -> Vec<DVec3> {
+    let mut places: Vec<DVec3> = Vec::new();
+    for eye in eyes {
+        if places.iter().all(|place| place.distance(eye) > REACH * 0.5) {
+            places.push(eye);
+        }
+    }
+    places
+}
 
+impl Account {
     /// `seconds` later. None while all is dry.
     fn go_on(&mut self, world: &World, eye: DVec3, seconds: f64) -> Option<Wet> {
         let weather = pulsar_air::weather::or_clouds(world, eye);
@@ -175,7 +196,8 @@ impl WetGround {
             Some((_, was)) if (was.rain, was.warmth) == (weather.rain, weather.warmth) => {}
             _ => self.water = Water::settled(&weather),
         }
-        self.begun = Some((begun.map_or(eye, |(from, _)| from), weather));
+        let from = begun.map_or(eye, |(from, _)| from);
+        self.begun = Some((from, weather));
         if self.water.is_dry() {
             return None;
         }
@@ -189,28 +211,16 @@ impl WetGround {
             stands: step(self.water.stands / STANDS),
             ice: step(1.0 - (-self.water.ice / ICED).exp()),
             rain: (weather.rain * 3.6e6 * 10.0).round() / 10.0,
+            is_shown: false,
+            from,
             land,
             grid,
         })
     }
-}
 
-impl Subsystem for WetGround {
-    fn name(&self) -> &'static str {
-        Self::NAME
-    }
-
-    fn simulate_a(&mut self, world: &mut World, _: &SimulateA) {
-        let now = Instant::now();
-        let last = self.last.replace(now).unwrap_or(now);
-        let seconds = (now - last).as_secs_f64().min(LONGEST);
-        let sources = streaming_sources(world);
-        let eye = sources
-            .first()
-            .map(|source| DVec3::from_array(source.position));
-        let wet = eye.and_then(|eye| self.go_on(world, eye, seconds));
-        // The level is only changed where that did: while it is edited, every change draws it
-        // again.
+    /// The level is only changed where the water did: while it is edited, every change draws it
+    /// again.
+    fn tell(&mut self, world: &mut World, wet: Option<Wet>) {
         let told = self.told.filter(|told| world.get::<Wet>(*told).is_some());
         match (told, wet) {
             (None, Some(wet)) => self.told = Some(world.spawn_bundle((wet, Transient))),
@@ -224,6 +234,34 @@ impl Subsystem for WetGround {
             _ => {}
         }
     }
+}
+
+impl WetGround {
+    pub const NAME: &'static str = "pulsar.loose_ground.wet";
+}
+
+impl Subsystem for WetGround {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn simulate_a(&mut self, world: &mut World, _: &SimulateA) {
+        let now = Instant::now();
+        let last = self.last.replace(now).unwrap_or(now);
+        let seconds = (now - last).as_secs_f64().min(LONGEST);
+        let sources = streaming_sources(world);
+        let eyes = (sources.iter()).map(|source| DVec3::from_array(source.position));
+        let places = places(eyes);
+        for mut gone in self.accounts.drain(places.len().min(self.accounts.len())..) {
+            gone.tell(world, None);
+        }
+        self.accounts.resize_with(places.len(), Account::default);
+        for (n, (account, eye)) in self.accounts.iter_mut().zip(places).enumerate() {
+            let is_shown = n == 0;
+            let wet = account.go_on(world, eye, seconds);
+            account.tell(world, wet.map(|wet| Wet { is_shown, ..wet }));
+        }
+    }
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -234,31 +272,100 @@ impl Subsystem for WetGround {
     }
 }
 
-/// How wet it is, for the pass that draws it ([`helio_loose_ground_api::wet::WET_GROUND`]).
+impl Wet {
+    /// It and where its hollows are, for who draws it or walks there.
+    fn ground(&self) -> wet::WetGround {
+        let place = self.land.map_place(&self.grid);
+        let up = match self.land {
+            Land::Flat => DVec3::Y,
+            Land::Ball { middle, .. } => (place.anchor - middle).normalize_or(DVec3::Y),
+        };
+        wet::WetGround {
+            film: self.film,
+            stands: self.stands,
+            ice: self.ice,
+            rain: self.rain,
+            anchor: place.anchor,
+            at: place.at,
+            cell: self.grid.first(),
+            ways: place.ways,
+            up,
+        }
+    }
+}
+
+/// How wet it is, for the pass that draws it ([`wet::WET_GROUND`]).
 #[cfg(feature = "gpu")]
 pub fn publish(
     world: &World,
     _problems: &mut Vec<String>,
-) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
-    let (_, wet) = world.query::<&Wet>().next()?;
-    let place = wet.land.map_place(&wet.grid);
-    let up = match wet.land {
-        Land::Flat => DVec3::Y,
-        Land::Ball { middle, .. } => (place.anchor - middle).normalize_or(DVec3::Y),
-    };
-    Some(std::sync::Arc::new(
-        helio_loose_ground_api::wet::WetGround {
-            film: wet.film,
-            stands: wet.stands,
-            ice: wet.ice,
-            rain: wet.rain,
-            anchor: place.anchor,
-            at: place.at,
-            cell: wet.grid.first(),
-            ways: place.ways,
-            up,
-        },
-    ))
+) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+    let mut all = world.query::<&Wet>();
+    let (_, wet) = all.find(|(_, wet)| wet.is_shown)?;
+    Some(Arc::new(wet.ground()))
+}
+
+/// What a tire holds on a wet road, on one under water and on ice, as a share of what it holds on
+/// the same road dry: asphalt 0.85 dry and 0.6 wet, ice 0.1 (Wong, Theory of Ground Vehicles).
+const WET_GRIP: f32 = 0.7;
+const POOL_GRIP: f32 = 0.6;
+const ICE_GRIP: f32 = 0.12;
+
+/// The same water under a foot or a wheel. What is under a roof is dry.
+struct Puddles {
+    wet: wet::WetGround,
+    from: DVec3,
+}
+
+impl Puddles {
+    fn of(wet: &Wet) -> Self {
+        Self {
+            wet: wet.ground(),
+            from: wet.from,
+        }
+    }
+}
+
+impl SoftGround for Puddles {
+    fn at(&self, foot: &Foot, sky: Sky<'_>) -> Option<Soft> {
+        let Self { wet, from } = self;
+        if foot.place.distance(*from) > REACH * 1.5 {
+            return None;
+        }
+        let level = foot.normal.as_dvec3().dot(wet.up) as f32;
+        let there = wet.stands(foot.place, level);
+        let is_pool = there.pool > 0.5;
+        if !is_pool && wet.film <= 0.0 || !sky() {
+            return Some(Soft::default());
+        }
+        let film = Soft {
+            depth: wet.film * HOLDS as f32 / 1000.0,
+            wet: wet.film,
+            grip: 1.0 + (WET_GRIP - 1.0) * wet.film,
+            ..Soft::default()
+        };
+        if !is_pool {
+            return Some(film);
+        }
+        let (surface, grip) = if there.ice > 0.5 {
+            (pulsar_treads::soft::ICE, ICE_GRIP)
+        } else {
+            ("water", POOL_GRIP)
+        };
+        Some(Soft {
+            depth: wet.stands * STANDS as f32 / 1000.0,
+            wet: 1.0,
+            surface,
+            grip,
+            ..Soft::default()
+        })
+    }
+}
+
+/// What the rain left, for whoever walks or drives on it.
+pub fn soft(world: &World, grounds: &mut Vec<Arc<dyn SoftGround>>) {
+    let wet = world.query::<&Wet>();
+    grounds.extend(wet.map(|(_, wet)| Arc::new(Puddles::of(wet)) as Arc<dyn SoftGround>));
 }
 
 #[cfg(test)]
@@ -344,6 +451,61 @@ mod tests {
             ..at(-6.0)
         };
         assert!(Water::settled(&bare).is_dry());
+    }
+
+    /// Water stands in some places and a film is in all others, under a roof is neither, and on a
+    /// slope no puddle. What froze is ice.
+    #[test]
+    fn a_foot_is_told_of_the_puddle_it_is_in() {
+        let eye = DVec3::new(3.0e5, 0.0, -2.0e5);
+        let mut wet = Wet {
+            film: 1.0,
+            stands: 1.0,
+            ice: 0.0,
+            rain: 0.0,
+            is_shown: true,
+            from: eye,
+            land: Land::Flat,
+            grid: Land::Flat.round(eye, CELL, SIDE, None),
+        };
+        let told = |wet: &Wet, lean: f32, open: bool| -> Vec<Soft> {
+            let puddles = Puddles::of(wet);
+            let foot = |n: i32| Foot {
+                place: eye + DVec3::new(f64::from(n % 40), 0.0, f64::from(n / 40)) * 1.3,
+                normal: glam::Vec3::new(lean, 1.0, 0.0).normalize(),
+                pascals: 3.0e4,
+            };
+            (0..1600)
+                .filter_map(|n| puddles.at(&foot(n), &|| open))
+                .collect()
+        };
+        let count = |all: &[Soft], surface| all.iter().filter(|s| s.surface == surface).count();
+        let level = told(&wet, 0.0, true);
+        assert!((300..900).contains(&count(&level, "water")));
+        assert_eq!(count(&level, "water") + count(&level, ""), 1600);
+        assert!(
+            level
+                .iter()
+                .all(|soft| soft.sinks == 0.0 && soft.grip <= WET_GRIP)
+        );
+        let slope = told(&wet, 0.5, true);
+        assert_eq!(count(&slope, ""), 1600);
+        assert!(
+            told(&wet, 0.0, false)
+                .iter()
+                .all(|soft| *soft == Soft::default())
+        );
+        wet.ice = 1.0;
+        let frozen = told(&wet, 0.0, true);
+        assert_eq!(count(&frozen, "ice"), count(&level, "water"));
+    }
+
+    /// Players that are together share an account.
+    #[test]
+    fn a_server_keeps_an_account_for_each_place_with_players() {
+        let at = |x: f64| DVec3::X * x;
+        let all = places([at(0.0), at(300.0), at(9.0e4), at(9.1e4)].into_iter());
+        assert_eq!(all, [at(0.0), at(9.0e4)]);
     }
 
     #[test]

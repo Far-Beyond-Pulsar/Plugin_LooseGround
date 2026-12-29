@@ -3,7 +3,7 @@
 use engine_backend::scene::game_hooks::BeforeSaveRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use loose_ground_component::{
-    LooseGroundComponent, LooseGroundMarksComponent, kept, marks, settings,
+    LooseGroundComponent, LooseGroundMarksComponent, kept, marks, settings, wet,
 };
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System};
@@ -32,6 +32,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "loose_ground",
         grounds: marks::soft,
+    });
+    p.add(pulsar_treads::soft::SoftGroundRegistration {
+        origin: p.origin(),
+        name: "loose_ground.wet",
+        grounds: wet::soft,
     });
     p.add(pulsar_settings::project::ProjectSettingsRegistration {
         origin: p.origin(),
