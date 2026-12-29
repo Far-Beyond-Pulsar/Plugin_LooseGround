@@ -90,6 +90,7 @@ Both looks are made with the first picture (step 4) and shown side by side.
 
 ## Open
 
+- While terrain is still coarse after a jump, the near surface lies at the ground's true height and coarse blocks stand in its light: it is dark until they are gone. Seen on the software graphics card, where that takes a minute. To look at on a real one.
 - The height of the ground at 2.5 cm: `pulsar_solids` columns are asked for once a tile, at 10 cm. Between them smooth ground is filled in and blocks are level, so every cell of a block gives the block's own top. To measure.
 - A print over the edge between two faces of a planet stays on the face it was made from.
 - Snow on mud needs two layers in one tile. The first version has one substance a place.
