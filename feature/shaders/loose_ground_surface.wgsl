@@ -77,7 +77,7 @@ fn vs_smooth(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
     let left = stays(distance(flat_at.at, loose_layer.eye.xyz));
     over -= lies.depth * (1.0 - left);
     // The side of a level hangs down behind the next one's.
-    if hangs { over -= min(lies.depth, wide * 0.05) + 0.01; }
+    if hangs { over -= min(lies.depth, loose_edge(wide)); }
     let there = loose_place(f, cells, over);
 
     // A cell lower than those around it sees less of the sky.

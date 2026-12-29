@@ -150,6 +150,13 @@ fn trace_loose(ray: SceneRay, reach: f32) -> LooseHit {
         if loose_layer.cubes == 0u && run.over <= high {
             before = over_smooth(slot, begin, wide, over, lower + sunk(run, ray.dir, s, loose_lies(sample_at(slot, at).y).depth));
         }
+        // What is drawn where a level ends may lie that much under the finer
+        // top beside it (`loose_edge`): light that comes from there starts on it.
+        if t == 0.0 && s == 0.0 && before <= 0.0 && before > -loose_edge(wide) - lower {
+            run.over -= before - 1e-5;
+            over = run.over;
+            before = 1e-5;
+        }
         loop {
             let leaves_cell = min(min(to_side.x, to_side.y), leaves);
             let after_over = run_over(run, leaves_cell);

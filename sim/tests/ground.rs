@@ -683,3 +683,48 @@ fn a_saved_tile_knows_its_weather() {
         assert_eq!(Tile::read(&mut &bytes[..]).as_ref(), Some(&**tile));
     }
 }
+
+/// Sand deeper than a block is high has no dents in a valley of blocks: its top bends no more from cell to
+/// cell than half a cell's slope, however far the floor steps down under it.
+#[test]
+fn a_valley_of_blocks_is_filled_without_dents() {
+    let of = Substance::SAND;
+    for depth in [150 * MM, 250 * MM] {
+        let cover = Cell {
+            amount: of.amount_for(depth, 0),
+            ..Cell::default()
+        };
+        let margin = of.margin(cover, 1);
+        let wide = SIDE + 2 * margin;
+        let block = |n: usize| (n / 4) as i32 - wide as i32 / 8;
+        let ground: Vec<i32> = (0..wide * wide)
+            .map(|at| {
+                // A valley across the blocks that goes down along itself, in millimetres.
+                let (x, y) = (block(at % wide) * 100, block(at / wide) * 100);
+                let (off, along) = ((x * 9 + y * 4) / 10, (y * 9 - x * 4) / 10);
+                let height = (off * 3 / 10).max(-off / 2) + along * 11 / 100;
+                height.div_euclid(100) * 100 * MM
+            })
+            .collect();
+        let mut cells = vec![Cell::default(); SIDE * SIDE];
+        let lies = vec![depth; wide * wide];
+        of.lie(cover, 1, &ground, &lies, margin, &mut cells);
+        let top = |x: usize, y: usize| {
+            ground[(y + margin) * wide + x + margin] + of.depth(cells[y * SIDE + x])
+        };
+        let mut sharpest = 0;
+        for y in 1..SIDE - 1 {
+            for x in 1..SIDE - 1 {
+                for sides in [top(x - 1, y) + top(x + 1, y), top(x, y - 1) + top(x, y + 1)] {
+                    sharpest = sharpest.max((2 * top(x, y) - sides).abs());
+                }
+            }
+        }
+        assert!(
+            sharpest < CELL / 4,
+            "{} mm of {}",
+            sharpest / MM,
+            depth / MM
+        );
+    }
+}

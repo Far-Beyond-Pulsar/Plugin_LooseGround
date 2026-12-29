@@ -100,9 +100,10 @@ impl Substance {
     }
 }
 
-/// The most that lies in a hollow where `deep` lies on level ground.
+/// The most that lies in a hollow where `deep` lies on level ground. Less than
+/// what [`evened`] asks for where a valley crosses blocks would cut dents into it.
 fn most(deep: i32) -> i32 {
-    deep + deep / 2
+    2 * deep
 }
 
 /// How far away, in cells that each stand for `wide`, [`evened`] looks in all.

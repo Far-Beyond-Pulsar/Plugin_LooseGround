@@ -369,7 +369,7 @@ struct Ask { wind: f32, wet: f32, stuff: f32, wide: f32, time: f32, moved: f32, 
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let blows = vec3<f32>(ask.wind, 0.0, 0.0);
-    let row = WindRow(blows, 0.6, blows, 20.0, vec3<f32>(0.0), 0u);
+    let row = WindRow(blows, 0.6, blows, 20.0, vec3<f32>(0.0), 0u, vec3<f32>(0.0), 0.0);
     // Far from the world's origin.
     let frame = WindFrame(vec3<i32>(-6371000, 40, 900), ask.time, vec3<f32>(0.25), 0.1);
     let wind = wind_frame(row, frame, ask.time);

@@ -42,6 +42,12 @@ fn spline(slot: u32, at: vec2<f32>, wide: f32) -> vec3<f32> {
     return out;
 }
 
+/// How far the side of a level hangs down, whose cells are `wide`: the next
+/// one's top is lower by less.
+fn loose_edge(wide: f32) -> f32 {
+    return 0.05 * wide + 0.01;
+}
+
 /// How much of the depth is left `away` metres from the eye.
 fn stays(away: f32) -> f32 {
     return 1.0 - smoothstep(loose_layer.sink.x, loose_layer.sink.y, away);
