@@ -3,12 +3,12 @@
 //!use frame_shelter
 //!use wet_ground
 //! How wet each pixel is: red the film on it, green the water that stands on
-//! it, blue the light it still gives back of what it did dry, alpha how many
-//! drops reach it.
+//! it, blue the light it still gives back of what it did dry, alpha how open its
+//! own grain is (the G-buffer's occlusion), which the second pass cannot read.
 //!
 //! Water stands where level ground is lowest. Nobody knows that to the
 //! centimetre, so hollows are where a noise is low, and the grain of the
-//! surface itself (its normal) stands out of them.
+//! surface (its normal) stands out of shallow ones.
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<uniform> wet: WetFrame;
@@ -31,6 +31,25 @@ const ENDS: vec2<f32> = vec2<f32>(3000.0, 9000.0);
 fn vs_main(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
     let at = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u));
     return vec4<f32>(at * 2.0 - 1.0, 0.0, 1.0);
+}
+
+/// How far `at` is from the place that the pixel `by` further shows.
+fn wet_step(pixel: vec2<i32>, by: vec2<i32>, at: vec3<f32>) -> vec3<f32> {
+    let depth = textureLoad(depth_tex, clamp(pixel + by, vec2<i32>(0), vec2<i32>(wet.screen) - 1), 0).r;
+    return wet_place(wet, cameras[0].view_proj_inv, vec2<f32>(pixel + by) + 0.5, depth) - at;
+}
+
+/// How much of the ground itself is level, whatever grain or joints its normal
+/// shows: water stands over those. From the nearer neighbour on each side.
+fn wet_level(pixel: vec2<i32>, at: vec3<f32>) -> f32 {
+    let right = wet_step(pixel, vec2<i32>(1, 0), at);
+    let left = wet_step(pixel, vec2<i32>(-1, 0), at);
+    let below = wet_step(pixel, vec2<i32>(0, 1), at);
+    let above = wet_step(pixel, vec2<i32>(0, -1), at);
+    let across = select(left, right, dot(right, right) < dot(left, left));
+    let along = select(above, below, dot(below, below) < dot(above, above));
+    let normal = cross(across, along);
+    return abs(dot(normal, wet.up.xyz)) / max(length(normal), 1.0e-12);
 }
 
 @fragment
@@ -60,12 +79,12 @@ fn fs_main(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     // Drops run off leaves.
     let film = part * wet.film * select(1.0, 0.4, thin);
     var pool = 0.0;
-    if !thin && !moves && wet.stands > 0.0 {
-        pool = part * wet_pool(wet, wet_spot(wet, at), wide, lean);
+    if !thin && !moves && wet.stands > 0.0 && lean > 0.3 {
+        pool = part * wet_pool(wet, wet_spot(wet, at), wide, wet_level(pixel, at), lean);
     }
     // Water in the pores of a rough stuff keeps light in (Lagarde, "Water drop",
     // 2012, after Weidlich and Wilkie); metal and polish have none.
     let pores = smoothstep(0.3, 0.8, orm.g) * (1.0 - orm.b);
     let dark = 1.0 - 0.55 * pores * max(film, pool);
-    return vec4<f32>(film, pool, dark, part);
+    return vec4<f32>(film, pool, dark, orm.r);
 }

@@ -57,14 +57,40 @@ difference when somebody comes within about 100 m.
 The weather's time counts, not the game's (`Weather::runs`): with the weather at a thousandfold, tracks fill as fast. In
 the editor nothing runs, and the ground is as the land's weather has it.
 
+## Wet surfaces
+
+Rain wets everything else that it reaches, in every level that has a weather, or clouds that rain
+(`rain_mm_per_hour`): rock, roads, roofs, terrain, meshes. No component is needed, and the plugin's other half is not
+either: a level without snow, mud or sand has it too.
+
+| What | How it goes |
+|---|---|
+| Wet | a film of up to 0.4 mm that covers a surface within minutes. Rough stuff gets darker, all of it shinier |
+| Puddles | what runs off gathers in the hollows of level ground, up to 8 mm. Drops make rings in them while it rains |
+| Dry again | film and puddles dry as open water does in that air, wind and warmth (`weathered::dries`), so the puddles last longest |
+| Under a roof | stays dry: the frame's map of what lies open to the sky (`helio_frame_api::shelter`) says what rain reaches, to 256 m around the eye. Further away all counts as open |
+
+Two numbers are kept for the place around whoever looks (`component/src/wet.rs`): how much is on it and how full the
+hollows are. A place nobody looked after yet is as an hour of its present weather leaves it. The picture is two passes
+(`feature/src/wet.rs`) after the solid surfaces and before snow, mud and sand, which are as wet as they say themselves:
+the first says how wet each pixel is, the second changes the colour, the roughness and the normal in the G-buffer, so
+light, reflections and fog need nothing of their own. In a dry frame neither is there, and nobody asks for the map.
+
+Where a puddle stands is no simulation: the hollows are a noise of whole cells of 25 cm (`Grid`), the same on every
+machine and wherever the eye is, and none is on ground steeper than about 18 degrees. Leaves get a film and no puddle,
+what moves gets no puddle either.
+
+Not there yet: light that bounces and mirrors see surfaces as dry, decals lie dry over a wet wall, and on a graphics
+card that cannot trace rays nothing says where a roof is, so all gets wet.
+
 ## The crates
 
 | Crate | What |
 |---|---|
 | `sim/` (`loose_ground_sim`) | the ground itself: cells of 2.5 cm in whole numbers, pressed, sliding, at rest. No engine, no dependency |
-| `component/` (`loose_ground_component`) | the component, where a cell is on flat ground and on a planet (`place`), what lies where nobody trod (`site`), what the weather did to it (`weathered`), the runs beside the game (`marks`), what a saved game has of them (`kept`), and what lies around who looks (`shown`) |
-| `api/` (`helio-loose-ground-api`) | what the scene tells a renderer: the layers, and patches of samples around the eye in levels, each twice as coarse as the one before |
-| `feature/` (`helio-pass-loose-ground`) | draws them: a surface near the eye, and a cover over everything that is open to the sky |
+| `component/` (`loose_ground_component`) | the component, where a cell is on flat ground and on a planet (`place`), what lies where nobody trod (`site`), what the weather did to it (`weathered`), the runs beside the game (`marks`), what a saved game has of them (`kept`), what lies around who looks (`shown`), and how wet the rain makes the rest (`wet`) |
+| `api/` (`helio-loose-ground-api`) | what the scene tells a renderer: the layers, and patches of samples around the eye in levels, each twice as coarse as the one before; and how wet the rest is (`wet`) |
+| `feature/` (`helio-pass-loose-ground`) | draws them: a surface near the eye, a cover over everything that is open to the sky, and the rain on all else |
 | `.` (`loose_ground_plugin`) | the root: registers the component, its systems, its settings and, with the feature `gpu`, what draws it |
 
 ## How it is drawn

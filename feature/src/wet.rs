@@ -197,7 +197,11 @@ impl Program {
         let targets = [
             target(gbuffer::ALBEDO_FORMAT, Some(darkens), colour),
             target(gbuffer::NORMAL_FORMAT, over, colour),
-            target(gbuffer::ORM_FORMAT, over, wgpu::ColorWrites::GREEN),
+            target(
+                gbuffer::ORM_FORMAT,
+                over,
+                wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN,
+            ),
         ];
         Self::build(device, "wet ground", &module, &entries, &targets)
     }

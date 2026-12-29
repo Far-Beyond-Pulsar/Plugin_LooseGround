@@ -1,5 +1,5 @@
 //! How wet the rain makes what is hard: rock, roads, roofs. No layer is needed for it, the level's
-//! weather is enough.
+//! weather is enough, or clouds that rain.
 //!
 //! Two accounts, in millimetres of water: a film that stays on every surface, and what gathers in
 //! hollows once the film runs off. Both dry as open water does. They are of the place around
@@ -122,7 +122,7 @@ impl WetGround {
 
     /// `seconds` later. None while all is dry.
     fn go_on(&mut self, world: &World, eye: DVec3, seconds: f64) -> Option<Wet> {
-        let weather = pulsar_air::weather::at(world, eye)?;
+        let weather = pulsar_air::weather::or_clouds(world, eye);
         let begun = self.begun.filter(|(from, _)| from.distance(eye) < REACH);
         match begun {
             Some(_) if weather.runs > 0.0 => {
@@ -242,8 +242,8 @@ mod tests {
         water
     }
 
-    /// A shower wets everything within minutes and fills hollows later. When it is over, what
-    /// stood on level rock is gone first.
+    /// A shower wets everything within minutes and fills hollows later. When it is over, the film
+    /// is gone first and the hollows after half a day.
     #[test]
     fn a_shower_wets_and_dries() {
         let rain = weather(4.0);

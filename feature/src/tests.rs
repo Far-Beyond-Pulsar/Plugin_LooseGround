@@ -1111,7 +1111,7 @@ fn puddles_stand_in_the_same_hollows_of_level_ground() {
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = ask[id.x];
-    found[id.x] = wet_pool(wet, wet_spot(wet, at.xyz), 0.01, at.w);
+    found[id.x] = wet_pool(wet, wet_spot(wet, at.xyz), 0.01, at.w, 1.0);
 }";
     let anchor = DVec3::new(40.0, 6_371_000.0, -90.0);
     let pools = |stands: f32, lean: f32, from: DVec3| -> Vec<f32> {

@@ -52,10 +52,10 @@ fn wet_ground_height(spot: WetSpot, wide: f32) -> f32 {
     return 0.5 + 0.5 * (0.35 * large + 0.45 * middle + 0.2 * small);
 }
 
-/// How much of a pixel `wide` metres is under water, on ground whose normal has
-/// `lean` of it upwards.
-fn wet_pool(wet: WetFrame, spot: WetSpot, wide: f32, lean: f32) -> f32 {
-    let high = wet_ground_height(spot, wide) + 9.0 * (1.0 - lean);
+/// How much of a pixel `wide` metres is under water, on ground whose own normal
+/// has `level` of it upwards, and that of its grain `lean`.
+fn wet_pool(wet: WetFrame, spot: WetSpot, wide: f32, level: f32, lean: f32) -> f32 {
+    let high = wet_ground_height(spot, wide) + 9.0 * (1.0 - level) + 0.25 * (1.0 - lean);
     // Its edge is as wide as a pixel, or where the ground soaks it up.
     let edge = 0.02 + 0.1 * wide;
     return smoothstep(-edge, edge, WET_FULL * sqrt(wet.stands) - high) * min(20.0 * wet.stands, 1.0);
