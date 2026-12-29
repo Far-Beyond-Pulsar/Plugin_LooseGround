@@ -1,5 +1,6 @@
 //! What snow, mud and sand look like: the same for the near surface and for
-//! the cover further away, so that one goes over into the other.
+//! the cover further away, so that one goes over into the other. Needs
+//! `loose_ground_noise`.
 
 const LOOSE_SNOW: u32 = 0u;
 const LOOSE_MUD: u32 = 1u;
@@ -10,28 +11,6 @@ struct LooseLook {
     roughness: f32,
     /// How the small grain leans, along the cells' two ways.
     lean: vec2<f32>,
-}
-
-fn loose_grain(at: vec2<i32>, seed: u32) -> f32 {
-    let h = helio_pcg(bitcast<u32>(at.x) + helio_pcg(bitcast<u32>(at.y) + seed));
-    return f32(h & 0xffffu) / 65535.0;
-}
-
-/// Value noise with a feature every `1 << size` cells, -1 to 1, and how it
-/// rises, for a cell and where in it.
-fn loose_noise(cell: vec2<i32>, part: vec2<f32>, size: u32, seed: u32) -> vec3<f32> {
-    let whole = cell >> vec2<u32>(size);
-    let p = (vec2<f32>(cell - (whole << vec2<u32>(size))) + part) / f32(1u << size);
-    let u = p * p * (3.0 - 2.0 * p);
-    let du = 6.0 * p * (1.0 - p);
-    let a = loose_grain(whole, seed);
-    let b = loose_grain(whole + vec2<i32>(1, 0), seed);
-    let c = loose_grain(whole + vec2<i32>(0, 1), seed);
-    let d = loose_grain(whole + vec2<i32>(1, 1), seed);
-    let k = a - b - c + d;
-    return vec3<f32>(
-        2.0 * (a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y) - 1.0,
-        2.0 * du * vec2<f32>(b - a + k * u.y, c - a + k * u.x));
 }
 
 /// `cell` and `part`: which cell, and where in it. `wide`: how many cells a

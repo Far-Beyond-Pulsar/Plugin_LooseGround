@@ -3,6 +3,7 @@
 //!use gbuffer_output
 //!use frame_motion
 //!use loose_ground_place
+//!use loose_ground_noise
 //!use loose_ground_look
 //!use frame_wind
 //!use loose_ground_flies

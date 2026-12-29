@@ -19,6 +19,8 @@ pulsar_treads = { workspace = true }
 pulsar_solids = { workspace = true }
 # The weather over it.
 pulsar_air = { workspace = true }
+# Who looks.
+engine_backend = { path = "../../../../crates/core/engine_backend", default-features = false }
 engine_class_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }

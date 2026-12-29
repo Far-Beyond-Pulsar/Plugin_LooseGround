@@ -4,7 +4,7 @@ use helio_frame_api::rays::stream::RayClass;
 /// The shaders, put together as the passes do.
 #[test]
 fn the_shaders_validate() {
-    let sources: [(&str, &str, &[ShaderSnippet]); 3] = [
+    let sources: [(&str, &str, &[ShaderSnippet]); 5] = [
         (
             "surface",
             include_str!("../shaders/loose_ground_surface.wgsl"),
@@ -19,6 +19,16 @@ fn the_shaders_validate() {
             "rays",
             include_str!("../shaders/loose_ground_rays.wgsl"),
             &crate::rays::SNIPPETS,
+        ),
+        (
+            "wet mask",
+            include_str!("../shaders/wet_ground_mask.wgsl"),
+            &crate::wet::MASK_SNIPPETS,
+        ),
+        (
+            "wet",
+            include_str!("../shaders/wet_ground_apply.wgsl"),
+            &crate::wet::APPLY_SNIPPETS,
         ),
     ];
     for (name, source, snippets) in sources {
@@ -56,6 +66,8 @@ fn the_pipelines_are_valid() {
     let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
     crate::pass::SurfacePrograms::build(&device, helio_core::ViewDescription::default());
     crate::pass::CoverPrograms::build(&device);
+    crate::wet::Program::mask(&device);
+    crate::wet::Program::apply(&device);
     for class in [RayClass::Nearest, RayClass::Occlusion] {
         crate::rays::Program::build(&device, class);
     }
@@ -142,6 +154,7 @@ fn the_weather_leaves_the_same_near_and_far() {
     let Some((device, queue)) = gpu() else { return };
     let source = "//!use helio_prelude
 //!use loose_ground_place
+//!use loose_ground_noise
 //!use loose_ground_look
 //!use loose_ground_weather
 @group(0) @binding(0) var<uniform> loose_layer: LooseLayer;
@@ -190,7 +203,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             crate::Reach::default(),
             [64, 64],
         );
-        let snippets = [crate::pass::PLACE, crate::pass::LOOK, crate::pass::WEATHER];
+        let snippets = [
+            crate::pass::PLACE,
+            crate::pass::NOISE,
+            crate::pass::LOOK,
+            crate::pass::WEATHER,
+        ];
         let data = answers(
             (&device, &queue),
             (source, &snippets),
@@ -237,6 +255,7 @@ fn a_place_has_its_own_land() {
     const RADIUS: f64 = 6_371_000.0;
     let source = "//!use helio_prelude
 //!use loose_ground_place
+//!use loose_ground_noise
 //!use loose_ground_look
 //!use loose_ground_weather
 @group(0) @binding(0) var<uniform> loose_layer: LooseLayer;
@@ -330,7 +349,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             if ways.is_empty() {
                 continue;
             }
-            let snippets = [crate::pass::PLACE, crate::pass::LOOK, crate::pass::WEATHER];
+            let snippets = [
+                crate::pass::PLACE,
+                crate::pass::NOISE,
+                crate::pass::LOOK,
+                crate::pass::WEATHER,
+            ];
             let data = answers(
                 (&device, &queue),
                 (source, &snippets),
@@ -358,6 +382,7 @@ fn sand_flies_in_a_storm_and_goes_with_it() {
     let Some((device, queue)) = gpu() else { return };
     let source = "//!use helio_prelude
 //!use loose_ground_place
+//!use loose_ground_noise
 //!use loose_ground_look
 //!use frame_wind
 //!use frame_wind_resolve
@@ -379,6 +404,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }";
     let snippets = [
         crate::pass::PLACE,
+        crate::pass::NOISE,
         crate::pass::LOOK,
         helio_frame_api::wind::SNIPPET,
         helio_frame_api::wind::RESOLVE_SNIPPET,
@@ -1066,4 +1092,69 @@ fn drawn(
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let data = read.slice(..).get_mapped_range().unwrap();
     bytemuck::cast_slice(&data).to_vec()
+}
+
+/// Full puddles are on some of the level ground and smaller ones on less of it, none on a
+/// slope, and each where it was when the frame's origin is somewhere else.
+#[test]
+fn puddles_stand_in_the_same_hollows_of_level_ground() {
+    use glam::DVec3;
+    use helio_loose_ground_api::wet::WetGround;
+
+    let Some((device, queue)) = gpu() else { return };
+    let source = "//!use helio_prelude
+//!use loose_ground_noise
+//!use wet_ground
+@group(0) @binding(0) var<uniform> wet: WetFrame;
+@group(0) @binding(1) var<storage, read> ask: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> found: array<f32>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = ask[id.x];
+    found[id.x] = wet_pool(wet, wet_spot(wet, at.xyz), 0.01, at.w);
+}";
+    let anchor = DVec3::new(40.0, 6_371_000.0, -90.0);
+    let pools = |stands: f32, lean: f32, from: DVec3| -> Vec<f32> {
+        let wet = WetGround {
+            film: 1.0,
+            stands,
+            rain: 5.0,
+            anchor,
+            at: [0.25, -0.375],
+            cell: [7, -5_000_000_000],
+            ways: [DVec3::X * 4.0, DVec3::Z * 4.0],
+            up: DVec3::Y,
+        };
+        let row = crate::wet::WetFrame::of(&wet, anchor + from);
+        let asks: Vec<glam::Vec4> = (0..64 * 64)
+            .map(|n| {
+                let at = DVec3::new(f64::from(n % 64), 0.0, f64::from(n / 64)) * 1.37 - from;
+                at.as_vec3().extend(lean)
+            })
+            .collect();
+        let data = answers(
+            (&device, &queue),
+            (source, &crate::wet::APPLY_SNIPPETS),
+            [bytemuck::bytes_of(&row), bytemuck::cast_slice(&asks)],
+            64 * 64,
+            4,
+        );
+        bytemuck::cast_slice(&data).to_vec()
+    };
+    let share = |pools: &[f32]| pools.iter().sum::<f32>() / pools.len() as f32;
+    let full = pools(1.0, 1.0, DVec3::ZERO);
+    let half = pools(0.4, 1.0, DVec3::ZERO);
+    let (much, less) = (share(&full), share(&half));
+    assert!((0.2..0.5).contains(&much), "{much} of the ground");
+    assert!(less > 0.02 && less < 0.6 * much, "{less} of {much}");
+    assert!(half.iter().zip(&full).all(|(half, full)| half <= full));
+    assert_eq!(share(&pools(0.0, 1.0, DVec3::ZERO)), 0.0);
+    // A slope of 25 degrees.
+    assert_eq!(share(&pools(1.0, 0.906, DVec3::ZERO)), 0.0);
+    let moved = pools(1.0, 1.0, DVec3::new(812.3, 2.0, -455.9));
+    let off = full
+        .iter()
+        .zip(&moved)
+        .filter(|(a, b)| (**a - **b).abs() > 0.02);
+    assert!(off.count() < 4, "they moved");
 }

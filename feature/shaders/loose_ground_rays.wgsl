@@ -3,6 +3,7 @@
 //!use frame_ray_stream
 //!use frame_ray_surface
 //!use loose_ground_place
+//!use loose_ground_noise
 //!use loose_ground_look
 //!use loose_ground_patches
 //!use loose_ground_table

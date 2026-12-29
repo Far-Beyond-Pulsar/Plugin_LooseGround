@@ -24,6 +24,10 @@ pub(crate) const LOOK: ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use loose_ground_look",
     "../shaders/loose_ground_look.wgsl"
 );
+pub(crate) const NOISE: ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use loose_ground_noise",
+    "../shaders/loose_ground_noise.wgsl"
+);
 pub(crate) const PATCHES: ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use loose_ground_patches",
     "../shaders/loose_ground_patches.wgsl"
@@ -37,7 +41,8 @@ pub(crate) const FLIES: ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use loose_ground_flies",
     "../shaders/loose_ground_flies.wgsl"
 );
-pub(crate) const SURFACE_SNIPPETS: [ShaderSnippet; 8] = [
+pub(crate) const SURFACE_SNIPPETS: [ShaderSnippet; 9] = [
+    NOISE,
     wind::SNIPPET,
     FLIES,
     gbuffer::SURFACE_SNIPPET,
@@ -51,8 +56,8 @@ pub(crate) const WEATHER: ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use loose_ground_weather",
     "../shaders/loose_ground_weather.wgsl"
 );
-pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 6] =
-    [PLACE, LOOK, TABLE, WEATHER, wind::SNIPPET, FLIES];
+pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 7] =
+    [NOISE, PLACE, LOOK, TABLE, WEATHER, wind::SNIPPET, FLIES];
 
 /// Squares along a quarter of a patch, which one draw is.
 const HALF: u16 = QUADS as u16 / 2;

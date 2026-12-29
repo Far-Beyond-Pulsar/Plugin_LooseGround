@@ -8,6 +8,7 @@
 //! the layer lays what is missing beside the frame.
 
 pub mod weather;
+pub mod wet;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

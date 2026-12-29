@@ -9,6 +9,7 @@
 //! - [`site`]: what lies where nobody trod: the component's word over whatever
 //!   is solid there.
 //! - `weathered`: what the weather made of that.
+//! - [`wet`]: how wet the rain makes what is hard, with a layer or without.
 //! - [`shown`]: both together around whoever looks, for what draws it.
 //!
 //! The ground itself is `loose_ground_sim`, which knows no engine. This crate
@@ -23,6 +24,7 @@ pub mod settings;
 pub mod shown;
 mod site;
 mod weathered;
+pub mod wet;
 
 pub use component::{LooseGroundComponent, LooseSubstance};
 pub use kept::LooseGroundMarksComponent;

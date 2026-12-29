@@ -14,13 +14,14 @@ use helio_frame_api::rays::stream::{
 };
 
 use crate::frame::SharedFrame;
-use crate::pass::{buffer_entry, LOOK, PATCHES, PLACE, READ, TABLE};
+use crate::pass::{buffer_entry, LOOK, NOISE, PATCHES, PLACE, READ, TABLE};
 
-pub(crate) const SNIPPETS: [ShaderSnippet; 7] = [
+pub(crate) const SNIPPETS: [ShaderSnippet; 8] = [
     gbuffer::SURFACE_SNIPPET,
     stream::SNIPPET,
     stream::SURFACE_SNIPPET,
     PLACE,
+    NOISE,
     LOOK,
     PATCHES,
     TABLE,

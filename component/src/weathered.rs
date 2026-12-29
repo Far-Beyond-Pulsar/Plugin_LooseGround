@@ -71,6 +71,14 @@ fn blows_in(wind: f64, loose: f64) -> f64 {
     goes / (0.3 * loose)
 }
 
+/// kg/m² a second that the air takes from wet ground, by how much more it could hold (Penman,
+/// 1948).
+pub(crate) fn dries(weather: &Weather) -> f64 {
+    let [warmth, damp, wind] = [weather.warmth, weather.damp, weather.wind.length()].map(f64::from);
+    let holds = 6.11 * (17.27 * (warmth - FREEZES) / (warmth - 35.85).max(1.0)).exp();
+    0.26 * (1.0 + 0.54 * wind) * holds * (1.0 - damp).max(0.0) / DAY
+}
+
 impl Account {
     fn new(weather: &Weather, lapse: f64, height: f64) -> Self {
         Self {
@@ -84,16 +92,13 @@ impl Account {
     /// `seconds` of `weather` later, `height` metres up.
     fn go_on(&mut self, stuff: Stuff, weather: &Weather, lapse: f64, height: f64, seconds: f64) {
         let land = Self::new(weather, lapse, height);
-        let [warmth, damp, wind] =
-            [weather.warmth, weather.damp, weather.wind.length()].map(f64::from);
+        let [warmth, wind] = [weather.warmth, weather.wind.length()].map(f64::from);
         // kg/m² a second.
         let [rain, snow] = [weather.rain, weather.snow].map(|metres| 1000.0 * f64::from(metres));
         let warm = (warmth - FREEZES).max(0.0);
         let melts = (MELTS * warm / DAY * seconds).min(self.snow + snow * seconds);
         self.snow += snow * seconds - melts;
-        // Penman, 1948: how much the air takes from wet ground, by how much more it could hold.
-        let holds = 6.11 * (17.27 * (warmth - FREEZES) / (warmth - 35.85).max(1.0)).exp();
-        let dries = 0.26 * (1.0 + 0.54 * wind) * holds * (1.0 - damp).max(0.0) / DAY;
+        let dries = dries(weather);
         let gets = (rain * seconds + melts) / TOP;
         self.soaked = (self.soaked + gets).min(1.0) * (-dries * seconds / TOP).exp();
         let back = 1.0 - (-seconds / LEVELS_OUT).exp();
