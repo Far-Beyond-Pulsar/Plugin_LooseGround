@@ -139,6 +139,8 @@ pub struct Marks {
     /// What the weather did by the last run, and where somebody was then.
     skies: Option<Arc<Skies>>,
     looked: BTreeSet<TileKey>,
+    /// Where somebody was since the last run, or where that one had more to do.
+    due: BTreeSet<TileKey>,
     /// Somebody may see marks that the weather did not get to yet.
     behind: bool,
     work: Option<Work>,
@@ -160,8 +162,8 @@ struct Done {
     work: Work,
     /// The tiles that are other than before, or gone.
     tiles: Vec<(TileKey, Option<Arc<Tile>>)>,
-    /// The weather has more to do.
-    behind: bool,
+    /// Where the weather has more to do.
+    behind: Vec<TileKey>,
 }
 
 /// The loose ground at a place.
@@ -330,7 +332,8 @@ impl Marks {
         self.back = None;
         self.work = Some(done.work);
         let mut tiles = self.tiles.write();
-        self.behind |= done.behind;
+        self.behind |= !done.behind.is_empty();
+        self.due.extend(done.behind);
         for (key, tile) in done.tiles {
             match tile {
                 Some(tile) => _ = tiles.insert(key, tile),
@@ -369,7 +372,9 @@ impl Marks {
             (Some(own), Some(new)) => Arc::ptr_eq(own, new),
             (own, new) => own.is_none() && new.is_none(),
         };
-        self.behind |= !same || !looked.is_subset(&self.looked);
+        // Where nobody is, marks wait.
+        self.behind |= !same && !looked.is_empty() || !looked.is_subset(&self.looked);
+        self.due.extend(&looked);
         (self.skies, self.looked) = (skies, looked);
     }
 
@@ -398,14 +403,21 @@ impl Marks {
         self.waiting.drain(..over);
         self.owed = (self.owed + delta_seconds.max(0.0) * SLIDES).min(SLIDES_AT_ONCE as f32);
         let untrodden = self.tiles.read().is_empty();
-        if self.waiting.is_empty() && untrodden || self.back.is_some() {
+        if self.back.is_some() {
             return;
+        }
+        if untrodden {
+            // Nobody trod anywhere: there is nothing for the weather to do.
+            self.behind = false;
+            self.due.clear();
+            if self.waiting.is_empty() {
+                return;
+            }
         }
         self.read.read(&place, own, sources, &mut self.dug);
         if untrodden {
             // Nobody trod anywhere: the ground is read when somebody does.
             self.dug.clear();
-            self.behind = false;
         }
         if self.rests() {
             return;
@@ -415,7 +427,7 @@ impl Marks {
         let ground = recipe.ground(place, own, sources, self.skies.clone());
         let run = Run {
             ground,
-            looked: self.looked.iter().copied().collect(),
+            looked: std::mem::take(&mut self.due).into_iter().collect(),
             weathers: std::mem::take(&mut self.behind),
             treads: std::mem::take(&mut self.waiting),
             dug: std::mem::take(&mut self.dug),
@@ -549,7 +561,7 @@ impl Run {
         Done {
             work,
             tiles,
-            behind,
+            behind: if behind { self.looked } else { Vec::new() },
         }
     }
 
@@ -741,15 +753,7 @@ pub fn update(ctx: &mut SystemContext<'_>) {
         let skies = weathered::skies(world, instance, &recipe, &place, &looks, seconds);
         if let Some(mut marks) = world.get_mut::<Marks>(instance) {
             marks.seen = end;
-            marks.step(
-                trod,
-                recipe,
-                place,
-                own,
-                &sources,
-                (skies, &looks),
-                seconds,
-            );
+            marks.step(trod, recipe, place, own, &sources, (skies, &looks), seconds);
         }
     }
 }

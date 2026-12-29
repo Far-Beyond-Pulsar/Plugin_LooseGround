@@ -107,9 +107,9 @@ impl Ground {
         let wide_cell = 1 << square.level;
         // A square is so small that one land is under all of it, but not one height.
         let skies = self.skies.as_deref().map(|skies| {
-            let middle = square.first.map(|n| {
-                (n as f64 + square.side as f64 * 0.5) * f64::from(wide_cell)
-            });
+            let middle = square
+                .first
+                .map(|n| (n as f64 + square.side as f64 * 0.5) * f64::from(wide_cell));
             (skies, skies.land(square.face, middle))
         });
         let cover_at = |height: f32| match &skies {
@@ -171,8 +171,12 @@ impl Site for Ground {
 
     fn since(&self, tile: TileKey, height: i32) -> Since {
         let skies = self.skies.as_deref();
-        skies.map_or(Since { cover: self.cover, filled: 0 }, |skies| {
-            skies.since(tile, height)
-        })
+        skies.map_or(
+            Since {
+                cover: self.cover,
+                filled: 0,
+            },
+            |skies| skies.since(tile, height),
+        )
     }
 }

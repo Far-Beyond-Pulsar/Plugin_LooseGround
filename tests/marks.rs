@@ -197,13 +197,16 @@ impl Level {
     /// The weather is `weather` from now on.
     fn weather(&mut self, weather: Weather) {
         self.world.insert(self.who, SkyHere(weather));
+        self.frame();
     }
 
-    /// `days` of it, of which each second of the game is an hour.
+    /// `days` of it, of which each second of the game is an hour. Then somebody comes by: until
+    /// then marks wait for the weather.
     fn days(&mut self, days: f32) {
         for _ in 0..(days * 24.0 * 60.0) as u32 {
             self.frame();
         }
+        self.foot(BY, Vec3::Y, Vec3::X);
         self.rest();
     }
 
@@ -611,6 +614,8 @@ fn winter() -> Weather {
 
 const AT: DVec3 = DVec3::new(0.8, 0.0, 0.8);
 const BESIDE: DVec3 = DVec3::new(0.8, 0.0, 1.4);
+/// Some tiles away.
+const BY: DVec3 = DVec3::new(12.0, 0.0, 0.8);
 
 /// As much lies as the weather left there. More of it falls on a print and
 /// beside it, a storm fills the print, and in spring all of it is gone.
@@ -642,7 +647,10 @@ fn snow_lies_as_the_weather_has_it() {
     });
     level.days(0.5);
     let more = depth(&level, BESIDE).expect("the print is still there");
-    assert!((0.07..0.13).contains(&(more - fresh)), "{fresh} m, then {more} m");
+    assert!(
+        (0.07..0.13).contains(&(more - fresh)),
+        "{fresh} m, then {more} m"
+    );
     let left = more - depth(&level, AT).unwrap();
     assert!(left > 0.0 && left < print, "{print} m deep, then {left} m");
 
@@ -652,11 +660,11 @@ fn snow_lies_as_the_weather_has_it() {
         ..winter()
     });
     level.days(0.5);
-    assert_eq!(level.marks().count(), 0, "the storm filled it");
+    assert_eq!(level.marks().at(AT), None, "the storm filled it");
 
     level.foot(AT, Vec3::Y, Vec3::X);
     level.rest();
-    assert!(level.marks().count() > 0);
+    assert!(level.marks().at(AT).is_some());
     level.weather(Weather {
         warmth: 285.0,
         day_warmth: 285.0,
@@ -747,7 +755,7 @@ fn a_storm_covers_tracks_in_dry_sand() {
         });
         level.foot(AT, Vec3::Y, Vec3::X);
         level.days(0.25);
-        let is = level.marks().count() > 0;
+        let is = level.marks().at(AT).is_some();
         assert_eq!(is, stays, "{wind} m/s, {soaked} wet");
     }
 }

@@ -14,10 +14,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::DVec3;
+use helio_loose_ground_api::Stuff;
+use helio_loose_ground_api::weather::Weathered as Land;
 #[cfg(feature = "gpu")]
 use helio_loose_ground_api::weather::{LANDS, Lands};
-use helio_loose_ground_api::weather::Weathered as Land;
-use helio_loose_ground_api::Stuff;
 use loose_ground_sim::{Cell, MM, PLACE, SIDE, Since, Substance, TileKey};
 use pulsar_air::weather::Weather;
 use pulsar_scenedb::{Entity, World};
@@ -246,14 +246,7 @@ fn corners(place: &Place, at: DVec3) -> impl Iterator<Item = (Corner, f64)> {
 }
 
 impl Weathering {
-    fn step(
-        &mut self,
-        world: &World,
-        recipe: &Recipe,
-        place: &Place,
-        at: &[DVec3],
-        seconds: f64,
-    ) {
+    fn step(&mut self, world: &World, recipe: &Recipe, place: &Place, at: &[DVec3], seconds: f64) {
         let stuff = recipe.kind.stuff();
         self.owed += seconds;
         let now = Instant::now();
@@ -269,8 +262,8 @@ impl Weathering {
                 }
             }
         }
-        let due = self.asked.is_none_or(|asked| now - asked >= ASKS)
-            || self.owed >= ASKS.as_secs_f64();
+        let due =
+            self.asked.is_none_or(|asked| now - asked >= ASKS) || self.owed >= ASKS.as_secs_f64();
         if self.accounts.is_empty() || !(due || new) {
             return;
         }
@@ -311,7 +304,9 @@ impl Weathering {
         let before = self.skies.take();
         for ((corner, kept), weather) in self.accounts.iter_mut().zip(answers) {
             let Some(weather) = weather else { continue };
-            let begun = before.as_ref().is_some_and(|b| b.corners.contains_key(corner));
+            let begun = before
+                .as_ref()
+                .is_some_and(|b| b.corners.contains_key(corner));
             // One that is new begins as its land is, and so does all outside a game.
             if !begun || weather.runs <= 0.0 {
                 let filled = if begun { kept.of.filled } else { 0.0 };
@@ -339,7 +334,9 @@ impl Weathering {
             of: recipe.substance,
             cover: recipe.cover,
             lapse: lapse as f32,
-            corners: corners.map(|(corner, kept)| (*corner, told(&kept.of))).collect(),
+            corners: corners
+                .map(|(corner, kept)| (*corner, told(&kept.of)))
+                .collect(),
             turn: before.as_ref().map_or(0, |before| before.turn),
         };
         self.skies = Some(match before {

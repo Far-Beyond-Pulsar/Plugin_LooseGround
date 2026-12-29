@@ -35,6 +35,9 @@ pub struct Left {
 const ALL: f32 = 1.0e6;
 /// Water freezes, K.
 const FREEZES: f32 = 273.15;
+/// The mean of a summer's day, K, by the sea of a land where trees grow. One that never gets as
+/// warm keeps its snow, and [`Weathered::snow`] is that already.
+const SUMMER: f32 = FREEZES + 10.0;
 
 /// How far `x` is from `none` to `all`, 0 to 1.
 fn part(none: f32, all: f32, x: f32) -> f32 {
@@ -50,8 +53,10 @@ impl Weathered {
                 // The land's snow is on its cold heights, and none is where all of it melts
                 // within days (4 kg/m² for each degree of a day).
                 let stays = part(FREEZES + 3.0, FREEZES - 3.0, warmth);
-                // Where no day thaws, what fell in all the years is still there, if any falls.
-                let years = part(FREEZES - 5.0, FREEZES - 12.0, warmth);
+                // So high that no summer's day thaws, what fell in all the years is still there,
+                // if any falls. A winter's day tells nothing of that.
+                let summer = self.warmth.max(SUMMER) - lapse * height;
+                let years = part(FREEZES - 5.0, FREEZES - 12.0, summer);
                 Left {
                     load: self.snow * stays + 500.0 * years * part(0.0, 0.1, self.soaked),
                     firm: 0.0,
@@ -119,6 +124,9 @@ mod tests {
         assert_eq!(load(0.0), 0.0);
         assert!(load(1200.0) > 5.0 && load(1200.0) < 20.0);
         assert!(load(4000.0) > 100.0, "a peak is white all year");
+        // A cold day by the sea has the snow of its winter, not that of a glacier.
+        let winter = land(FREEZES - 8.0, 30.0, 0.5);
+        assert_eq!(winter.lies(Stuff::Snow, LAPSE, 0.0).load, 30.0);
         // None falls where it is dry.
         let desert = land(FREEZES + 8.0, 0.0, 0.0);
         assert_eq!(desert.lies(Stuff::Snow, LAPSE, 6000.0).load, 0.0);
@@ -130,6 +138,13 @@ mod tests {
         assert_eq!(mud(290.0, 0.0).firm, 1.0);
         assert_eq!(mud(290.0, 0.6).firm, 0.0);
         assert!(mud(290.0, 0.6).wet > 0.8);
-        assert_eq!(mud(265.0, 0.6), Left { load: ALL, firm: 1.0, wet: 0.0 });
+        assert_eq!(
+            mud(265.0, 0.6),
+            Left {
+                load: ALL,
+                firm: 1.0,
+                wet: 0.0
+            }
+        );
     }
 }

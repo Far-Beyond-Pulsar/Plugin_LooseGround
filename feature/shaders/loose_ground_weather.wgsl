@@ -6,6 +6,7 @@
 /// Places along a face of `loose_lands`.
 const LOOSE_LANDS: i32 = 49;
 const LOOSE_FREEZES: f32 = 273.15;
+const LOOSE_SUMMER: f32 = LOOSE_FREEZES + 10.0;
 /// How far (m) what is known around the eye goes, and from where on it is the
 /// land's.
 const LOOSE_NEAR: vec2<f32> = vec2<f32>(1500.0, 15000.0);
@@ -33,7 +34,8 @@ fn loose_weathered(land: vec3<f32>, height: f32) -> u32 {
         }
         default: {
             let stays = loose_part(LOOSE_FREEZES + 3.0, LOOSE_FREEZES - 3.0, warmth);
-            let years = loose_part(LOOSE_FREEZES - 5.0, LOOSE_FREEZES - 12.0, warmth);
+            let summer = max(land.x, LOOSE_SUMMER) - loose_layer.lapse * height;
+            let years = loose_part(LOOSE_FREEZES - 5.0, LOOSE_FREEZES - 12.0, summer);
             load = land.y * stays + 500.0 * years * loose_part(0.0, 0.1, soaked);
             wet = loose_part(LOOSE_FREEZES - 0.5, LOOSE_FREEZES + 3.0, warmth);
         }

@@ -66,6 +66,8 @@ pub struct Shown {
     again: Option<Instant>,
     loading: BTreeSet<PatchKey>,
     back: Option<Arc<Mutex<Option<Done>>>>,
+    /// Something is other than when that run began: what it lays is laid again.
+    late: bool,
 }
 
 impl Default for Shown {
@@ -89,6 +91,7 @@ impl Default for Shown {
             again: None,
             loading: BTreeSet::new(),
             back: None,
+            late: false,
         }
     }
 }
@@ -245,10 +248,11 @@ impl Shown {
             return false;
         };
         self.back = None;
+        let late = std::mem::take(&mut self.late);
         for made in done {
             if let Some((ground, known)) = made.laid {
                 self.untrodden.insert(made.key, ground);
-                if !known {
+                if !known || late {
                     self.loading.insert(made.key);
                     self.again.get_or_insert_with(|| Instant::now() + AGAIN);
                 }
@@ -313,6 +317,7 @@ impl Shown {
         if turn(&self.skies) != turn(&skies) {
             self.loading.extend(self.untrodden.keys());
             self.again = Some(Instant::now());
+            self.late |= self.back.is_some();
         }
         self.skies = skies;
     }
@@ -332,7 +337,12 @@ impl Shown {
         let climate = Climate {
             lapse: skies.lapse,
             deep: skies.deep(),
-            most: sample(&self.recipe.map_or(Substance::SNOW, |r| r.substance), 0, cover).lies,
+            most: sample(
+                &self.recipe.map_or(Substance::SNOW, |r| r.substance),
+                0,
+                cover,
+            )
+            .lies,
             near,
             lands: self.far.lands(),
         };
@@ -341,6 +351,7 @@ impl Shown {
 
     /// The patches over ground that changed are laid again.
     fn dig(&mut self, place: &Place) {
+        self.late |= !self.dug.is_empty() && self.back.is_some();
         for region in self.dug.drain(..) {
             if !region.min.is_finite() || !region.max.is_finite() {
                 self.loading.extend(self.untrodden.keys());

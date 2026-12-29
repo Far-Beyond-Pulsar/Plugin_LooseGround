@@ -8,18 +8,19 @@
 use crate::cell::{Cell, MM, SIDE, TileKey};
 use crate::field::{Field, Part, Site, add, lay};
 
-/// Of so much that fell or blew into marks, half of them is gone.
-const HALF: u32 = 10 * MM as u32;
 /// A cell this near to what lies all round has no mark: 1 mm, and what no eye tells apart.
 const NEAR: [u16; 3] = [MM as u16, 6, 6];
 /// All of a mark, in the shares that are left of it.
 const WHOLE: i64 = 1 << 16;
+/// A mark that is less deep, in 1/64 mm, fades as one of this depth: ground that is packed but
+/// lies as high as all round it.
+const LEAST: u32 = 10 * MM as u32;
 
-/// How much of a mark is left when `filled` came into it.
-fn stays(filled: u32) -> i64 {
-    let (halves, rest) = (filled / HALF, filled % HALF);
-    let left = WHOLE.checked_shr(halves).unwrap_or(0);
-    left - left * i64::from(rest) / i64::from(2 * HALF)
+/// How much is left of a mark `deep` below or above what lies all round when `filled` came
+/// there: a hollow fills from its bottom, and a ridge is blown down as fast.
+fn stays(deep: u32, filled: u32) -> i64 {
+    let deep = deep.max(LEAST);
+    WHOLE * i64::from(deep.saturating_sub(filled)) / i64::from(deep)
 }
 
 /// `own` with only so much left of how it differs from `all`: it gets there in the end.
@@ -95,11 +96,11 @@ impl Field {
         let (was, is) = (own.since, all.since);
         // A count that is behind began again.
         let filled = is.filled.checked_sub(was.filled).unwrap_or(is.filled);
-        let left = stays(filled);
         let mut near = true;
         for (cell, own) in all.cells.iter_mut().zip(&own.cells) {
             let turned = own.turned(was.cover, is.cover, *cell);
-            let now = turned.evened(*cell, left);
+            let deep = [turned, *cell].map(|cell| self.table.depth(cell));
+            let now = turned.evened(*cell, stays(deep[0].abs_diff(deep[1]), filled));
             near &= now.is_near(*cell);
             *cell = now;
         }
@@ -124,13 +125,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn marks_fade_by_half() {
-        assert_eq!(stays(0), WHOLE);
-        assert_eq!(stays(HALF), WHOLE / 2);
-        assert_eq!(stays(3 * HALF), WHOLE / 8);
-        assert_eq!(stays(u32::MAX), 0);
-        let steps: Vec<i64> = (0..4 * HALF).map(stays).collect();
-        assert!(steps.windows(2).all(|pair| pair[1] <= pair[0]));
+    fn marks_fill_by_what_comes() {
+        assert_eq!(stays(8 * LEAST, 0), WHOLE);
+        assert_eq!(stays(8 * LEAST, 2 * LEAST), WHOLE * 3 / 4);
+        assert_eq!(stays(8 * LEAST, u32::MAX), 0);
+        assert_eq!(stays(0, LEAST / 2), WHOLE / 2);
         // Towards it from both sides, and all the way.
         assert_eq!([toward(5, 4, WHOLE - 1), toward(3, 4, WHOLE - 1)], [4, 4]);
     }
