@@ -554,9 +554,7 @@ impl RenderPass for CoverPass {
             let buffers = [camera, &layer.uniform, &layer.table, &layer.samples];
             let buffers = buffers.map(|buffer| buffer.as_entire_binding());
             let rest = [&layer.lands, &wind].map(|buffer| buffer.as_entire_binding());
-            let views = reads
-                .each_ref()
-                .map(|view| wgpu::BindingResource::TextureView(view));
+            let views = reads.each_ref().map(wgpu::BindingResource::TextureView);
             let entries: Vec<_> = (0..)
                 .zip(buffers.into_iter().chain(views).chain(rest))
                 .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })

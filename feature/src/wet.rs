@@ -115,7 +115,6 @@ pub struct WetGroundPorts {
     orm: Port<Texture>,
     depth: Port<Texture>,
     mask: Port<Texture>,
-    wet: Opt<Value<WetGround>>,
 }
 
 impl Ports for WetGroundPorts {
@@ -126,7 +125,6 @@ impl Ports for WetGroundPorts {
             orm: io.draw(gbuffer::ORM.name, gbuffer::ORM),
             depth: io.read("depth", gbuffer::DEPTH),
             mask: io.read(MASK.name, MASK),
-            wet: io.payload(WET_GROUND),
         }
     }
 }
