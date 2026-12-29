@@ -2,8 +2,8 @@
 //! weather is enough, or clouds that rain.
 //!
 //! Two accounts, in millimetres of water: a film that stays on every surface, and what gathers in
-//! hollows once the film runs off. Both dry as open water does. They are of the place around
-//! whoever looks, and begin again as the weather has it when that one is elsewhere.
+//! hollows once the film runs off, or where snow melts. Both dry as open water does, and what
+//! stands freezes from its top down and thaws again. They are of the place around whoever looks, and begin again as the weather has it when that one is elsewhere.
 
 use std::time::Instant;
 
@@ -28,6 +28,14 @@ const STANDS: f64 = 8.0;
 const GATHERS: f64 = 3.0;
 /// mm a second that soak away under it: the least that a clay soil takes is 1 mm an hour.
 const SOAKS: f64 = 1.0 / 3600.0;
+/// J that a kg of water gives away as it freezes.
+const FROZEN: f64 = 334_000.0;
+/// mm of ice after which two thirds of what stands look frozen.
+const ICED: f64 = 0.7;
+/// K that an afternoon is warmer than the mean of its day, and seconds that it and the night
+/// after it are long.
+const NOON: f64 = 5.0;
+const HALF: f64 = 6.0 * 3600.0;
 /// Seconds of the same rain that ground had which nobody has looked after yet.
 const BEFORE: f64 = 3600.0;
 /// Metres from where the accounts began that they are still of.
@@ -44,26 +52,58 @@ const SIDE: u32 = 4096;
 struct Water {
     film: f64,
     stands: f64,
+    /// Of what stands, that is ice.
+    ice: f64,
+}
+
+/// mm a second that freeze, or thaw where it is less than nothing: as much as the air takes the
+/// warmth of (McAdams, 1954).
+fn freezes(weather: &Weather) -> f64 {
+    let cold = weathered::FREEZES - f64::from(weather.warmth);
+    (5.7 + 3.8 * f64::from(weather.wind.length())) * cold / FROZEN
+}
+
+/// mm a second of water that lying snow becomes.
+fn melts(weather: &Weather) -> f64 {
+    let warm = f64::from(weather.warmth) - weathered::FREEZES;
+    if weather.lies > 0.0 {
+        weathered::MELTS * warm.max(0.0) / weathered::DAY
+    } else {
+        0.0
+    }
 }
 
 impl Water {
     /// What `weather` leaves where it was the same for long.
     fn settled(weather: &Weather) -> Self {
         let mut water = Self::default();
+        if weather.lies > 0.0 && f64::from(weather.warmth) < weathered::FREEZES {
+            // What thawed in the afternoon froze since.
+            let noon = Weather {
+                warmth: weather.day_warmth + NOON as f32,
+                ..*weather
+            };
+            water.go_on(&noon, HALF);
+            water.go_on(weather, HALF);
+        }
         water.go_on(weather, BEFORE);
         water
     }
 
     /// `seconds` of `weather` later.
     fn go_on(&mut self, weather: &Weather, seconds: f64) {
-        let rains = 1000.0 * f64::from(weather.rain) * seconds;
+        let rains = (1000.0 * f64::from(weather.rain) + melts(weather)) * seconds;
         // kg/m² are millimetres.
         let dries = weathered::dries(weather) * seconds;
         let film = self.film + rains - dries;
         let runs_off = (film - HOLDS).max(0.0);
         self.film = film.clamp(0.0, HOLDS);
-        let stands = self.stands + runs_off * GATHERS - dries - SOAKS * seconds;
+        let freezes = freezes(weather);
+        // Frozen ground takes no water.
+        let soaks = if freezes > 0.0 { 0.0 } else { SOAKS };
+        let stands = self.stands + runs_off * GATHERS - dries - soaks * seconds;
         self.stands = stands.clamp(0.0, STANDS);
+        self.ice = (self.ice + freezes * seconds).clamp(0.0, self.stands);
     }
 
     fn is_dry(&self) -> bool {
@@ -78,6 +118,8 @@ pub struct Wet {
     pub film: f32,
     /// How full the hollows are, 0 to 1.
     pub stands: f32,
+    /// How much of that is frozen over, 0 to 1.
+    pub ice: f32,
     /// mm an hour that fall.
     pub rain: f32,
     land: Land,
@@ -145,6 +187,7 @@ impl WetGround {
         Some(Wet {
             film: step(1.0 - (-self.water.film / COVERS).exp()),
             stands: step(self.water.stands / STANDS),
+            ice: step(1.0 - (-self.water.ice / ICED).exp()),
             rain: (weather.rain * 3.6e6 * 10.0).round() / 10.0,
             land,
             grid,
@@ -207,6 +250,7 @@ pub fn publish(
         helio_loose_ground_api::wet::WetGround {
             film: wet.film,
             stands: wet.stands,
+            ice: wet.ice,
             rain: wet.rain,
             anchor: place.anchor,
             at: place.at,
@@ -271,6 +315,35 @@ mod tests {
         }
         assert!((slow.film - fast.film).abs() < 0.05, "{slow:?} {fast:?}");
         assert!((slow.stands - fast.stands).abs() < 0.2, "{slow:?} {fast:?}");
+    }
+
+    /// Where snow lies, a thaw fills the hollows without rain. They freeze over in an hour of the
+    /// night, are ice to their ground later, and thaw again.
+    #[test]
+    fn puddles_of_melted_snow_freeze_and_thaw() {
+        let at = |warmth: f32| Weather {
+            warmth: 273.15 + warmth,
+            day_warmth: 272.0,
+            damp: 0.9,
+            lies: 40.0,
+            ..weather(0.0)
+        };
+        let thaw = after(Water::default(), &at(6.0), 8.0);
+        assert!(thaw.stands > 0.1 * STANDS && thaw.ice == 0.0, "{thaw:?}");
+        let soon = after(thaw, &at(-6.0), 1.0);
+        assert!(soon.ice > ICED && soon.ice < soon.stands, "{soon:?}");
+        let later = after(soon, &at(-6.0), 8.0);
+        assert!(later.ice == later.stands && later.ice > 0.0, "{later:?}");
+        // 8 mm take 7.3 hours: 334 kJ/kg at 103 W/m².
+        assert_eq!(after(later, &at(6.0), 9.0).ice, 0.0);
+        // As who comes by at night finds it.
+        let found = Water::settled(&at(-6.0));
+        assert!(found.ice > ICED && found.ice == found.stands, "{found:?}");
+        let bare = Weather {
+            lies: 0.0,
+            ..at(-6.0)
+        };
+        assert!(Water::settled(&bare).is_dry());
     }
 
     #[test]

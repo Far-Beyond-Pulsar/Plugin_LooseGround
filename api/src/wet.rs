@@ -17,6 +17,8 @@ pub struct WetGround {
     pub film: f32,
     /// How full the hollows are, 0 to 1.
     pub stands: f32,
+    /// How much of what stands is frozen over, 0 to 1.
+    pub ice: f32,
     /// Rain that falls now, mm an hour.
     pub rain: f32,
     /// A place in the world, and where the map of the hollows has it: in cells

@@ -68,10 +68,13 @@ either: a level without snow, mud or sand has it too.
 | Wet | a film of up to 0.4 mm that covers a surface within minutes. Rough stuff gets darker, all of it shinier |
 | Puddles | what runs off gathers in the hollows of level ground, up to 8 mm. Drops make rings in them while it rains |
 | Dry again | film and puddles dry as open water does in that air, wind and warmth (`weathered::dries`), so the puddles last longest |
+| Frozen | below 0 °C ice grows from the top of what stands, by what the air cools it (`freezes`): a skin in half an hour of 6 degrees of frost, all of it after 7 hours. It thaws as fast. Air makes it white, and it has cracks |
+| Snow | melts into the hollows where the weather has some on the land, by 4 kg/m² a day for each degree |
 | Under a roof | stays dry: the frame's map of what lies open to the sky (`helio_frame_api::shelter`) says what rain reaches, to 256 m around the eye. Further away all counts as open |
 
-Two numbers are kept for the place around whoever looks (`component/src/wet.rs`): how much is on it and how full the
-hollows are. A place nobody looked after yet is as an hour of its present weather leaves it. The picture is two passes
+Three numbers are kept for the place around whoever looks (`component/src/wet.rs`): how much is on it, how full the
+hollows are and how much of that is ice. A place nobody looked after yet is as an hour of its present weather leaves it,
+in frost with what the afternoon thawed of the snow. The picture is two passes
 (`feature/src/wet.rs`) after the solid surfaces and before snow, mud and sand, which are as wet as they say themselves:
 the first says how wet each pixel is, the second changes the colour, the roughness and the normal in the G-buffer, so
 light, reflections and fog need nothing of their own. In a dry frame neither is there, and nobody asks for the map.
@@ -80,8 +83,9 @@ Where a puddle stands is no simulation: the hollows are a noise of whole cells o
 machine and wherever the eye is, and none is on ground steeper than about 18 degrees. Leaves get a film and no puddle,
 what moves gets no puddle either.
 
-Not there yet: light that bounces and mirrors see surfaces as dry, decals lie dry over a wet wall, and on a graphics
-card that cannot trace rays only voxel terrain says where a roof is, so the floor under a roof of meshes gets wet.
+Not there yet: ice is not slippery, light that bounces and mirrors see surfaces as dry, decals lie dry over a wet wall,
+and on a graphics card that cannot trace rays only voxel terrain says where a roof is, so the floor under a roof of
+meshes gets wet.
 
 ## The crates
 

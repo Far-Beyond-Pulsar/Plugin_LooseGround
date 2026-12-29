@@ -38,14 +38,14 @@ const FORGETS: Duration = Duration::from_secs(600);
 /// Heights that have weather, m: who looks from an aeroplane sees that of the ground.
 const HEIGHTS: [f64; 2] = [-12_000.0, 9_000.0];
 
-const DAY: f64 = 86_400.0;
+pub(crate) const DAY: f64 = 86_400.0;
 /// kg/m² that the top of a soil takes, as the weather's own does.
 const TOP: f64 = 5.0;
 /// Seconds in which a place gets to be as its land is.
 const LEVELS_OUT: f64 = 2.0 * DAY;
 /// kg/m² of snow that melt in a day for each degree over freezing.
-const MELTS: f64 = 4.0;
-const FREEZES: f64 = 273.15;
+pub(crate) const MELTS: f64 = 4.0;
+pub(crate) const FREEZES: f64 = 273.15;
 /// kg/m³ of what lies as firm as it gets.
 const FIRMEST: f64 = 600.0;
 

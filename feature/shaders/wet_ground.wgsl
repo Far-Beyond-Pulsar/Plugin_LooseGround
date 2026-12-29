@@ -20,6 +20,11 @@ struct WetFrame {
     rain: f32,
     /// Metres that a pixel is wide, for each metre that it is away.
     pixel: f32,
+    /// How much of what stands is frozen over.
+    ice: f32,
+    pad0: f32,
+    pad1: f32,
+    pad2: f32,
 }
 
 /// Where a place is among the cells.

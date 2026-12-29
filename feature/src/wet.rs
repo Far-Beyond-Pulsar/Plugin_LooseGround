@@ -51,6 +51,8 @@ pub(crate) struct WetFrame {
     pub stands: f32,
     pub rain: f32,
     pub pixel: f32,
+    pub ice: f32,
+    pub _pad: [f32; 3],
 }
 
 impl WetFrame {
@@ -60,6 +62,7 @@ impl WetFrame {
             up: wet.up.as_vec3().extend(CELL as f32).to_array(),
             film: wet.film,
             stands: wet.stands,
+            ice: wet.ice,
             rain: wet.rain,
             ..Self::zeroed()
         };
@@ -181,9 +184,10 @@ impl Program {
             helio_core::include_wgsl!("../shaders/wet_ground_apply.wgsl"),
             &APPLY_SNIPPETS,
         );
+        // What was there gets darker by its alpha, and ice is added.
         let darkens = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::Src,
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::SrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
         let darkens = wgpu::BlendState {

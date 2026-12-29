@@ -1118,6 +1118,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let wet = WetGround {
             film: 1.0,
             stands,
+            ice: 0.0,
             rain: 5.0,
             anchor,
             at: [0.25, -0.375],
