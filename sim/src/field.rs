@@ -54,6 +54,31 @@ impl Field {
         std::mem::take(&mut self.changed)
     }
 
+    /// Reads the solid ground under `tile` again: something dug or built there. What lies on
+    /// it stays, and slides if it now stands too steep.
+    pub fn ground_changed(&mut self, tile: TileKey, site: &dyn Site) {
+        let Some(own) = self.tiles.get_mut(&tile) else {
+            return;
+        };
+        let mut new = Tile::new();
+        site.lay(tile, &mut new.ground, &mut new.cells);
+        for (index, (own, new)) in own.ground.iter_mut().zip(&new.ground).enumerate() {
+            if own != new {
+                *own = *new;
+                self.changed.insert(tile);
+                add(&mut self.awake, tile, Part::cell(index));
+            }
+        }
+    }
+
+    /// Lets go of a tile: what lies there is again what the site says. It counts as changed.
+    pub fn forget(&mut self, tile: TileKey) {
+        if self.tiles.remove(&tile).is_some() {
+            self.awake.remove(&tile);
+            self.changed.insert(tile);
+        }
+    }
+
     pub(crate) fn tile_or_lay(&mut self, key: TileKey, site: &dyn Site) -> &mut Tile {
         self.tiles.entry(key).or_insert_with(|| {
             let mut tile = Tile::new();

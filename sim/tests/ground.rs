@@ -46,7 +46,7 @@ fn site(kind: usize) -> Flat {
 }
 
 fn metres(m: f64) -> i64 {
-    (m * 32.0 * PLACE as f64).round() as i64
+    (m * 40.0 * PLACE as f64).round() as i64
 }
 
 /// A boot of 28 x 10 cm with someone of 80 kg on it.
@@ -130,7 +130,7 @@ fn a_boot_sinks_as_far_as_it_should() {
     for (kind, (least, most)) in expected.into_iter().enumerate() {
         let site = site(kind);
         let mut field = Field::new(site.of);
-        let first = field.press(&boot([1.0, 1.0]), &site);
+        let first = field.press(&boot([0.8, 0.8]), &site);
         let deep = first.deep / MM;
         assert!(
             (least..=most).contains(&deep),
@@ -140,7 +140,7 @@ fn a_boot_sinks_as_far_as_it_should() {
         if first.through {
             continue;
         }
-        let again = field.press(&boot([1.0, 1.0]), &site);
+        let again = field.press(&boot([0.8, 0.8]), &site);
         let more = (first.height - again.height) / MM;
         assert!(
             more <= deep / 2,
@@ -160,7 +160,7 @@ fn more_weight_sinks_deeper() {
             let sunk = Field::new(site.of).press(
                 &Tread {
                     load,
-                    ..boot([1.0, 1.0])
+                    ..boot([0.8, 0.8])
                 },
                 &site,
             );
@@ -177,7 +177,7 @@ fn mud_has_a_rim_and_snow_has_little() {
     let rim = |kind: usize| {
         let site = site(kind);
         let mut field = Field::new(site.of);
-        let sunk = field.press(&boot([1.0, 1.0]), &site);
+        let sunk = field.press(&boot([0.8, 0.8]), &site);
         rest(&mut field, &site);
         let flat = site.deep * MM;
         let beside = (24..40).map(|y| height(&field, [32, y])).max().unwrap();
@@ -196,7 +196,7 @@ fn a_push_sends_it_that_way() {
     field.press(
         &Tread {
             push: [-TURN, 0],
-            ..boot([1.0, 1.0])
+            ..boot([0.8, 0.8])
         },
         &site,
     );
@@ -232,7 +232,7 @@ fn a_heap_rests_at_its_own_angle() {
     field.press(
         &Tread {
             load: 100_000,
-            ..boot([1.0, 1.0])
+            ..boot([0.8, 0.8])
         },
         &Heap,
     );
@@ -276,4 +276,105 @@ fn the_same_steps_give_the_same_ground() {
             .collect::<Vec<_>>()
     };
     assert_eq!(walk(), walk());
+}
+
+/// Blocks of 10 cm on a hill, with a wall of 3 m: what lies on them was laid at rest.
+struct Blocks {
+    of: Substance,
+    cover: Cell,
+}
+
+impl Site for Blocks {
+    fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
+        let margin = self.of.margin(self.cover);
+        let wide = SIDE + 2 * margin;
+        let side = SIDE as i32;
+        let high = |x: i32, y: i32| {
+            let (x, y) = (x.div_euclid(4), y.div_euclid(4));
+            let bumps = (x * 7 + y * 13).rem_euclid(5) / 2 + x.div_euclid(3) + y.div_euclid(2);
+            (bumps + if x > 20 { 30 } else { 0 }) * 100 * MM
+        };
+        let around: Vec<i32> = (0..wide * wide)
+            .map(|index| {
+                let on = [index % wide, index / wide].map(|n| n as i32 - margin as i32);
+                high(tile.at[0] * side + on[0], tile.at[1] * side + on[1])
+            })
+            .collect();
+        for (index, ground) in ground.iter_mut().enumerate() {
+            *ground = around[(index / SIDE + margin) * wide + index % SIDE + margin];
+        }
+        self.of.lie(self.cover, &around, margin, cells);
+    }
+}
+
+/// What nobody touched rests as it was laid, over the edges of its tiles too: waking it
+/// (reading the ground again after it changed and changed back) moves next to nothing. A cell
+/// gives at most an eighth of what is too much, and laying rounds down by under 6/64 mm.
+#[test]
+fn it_is_laid_at_rest() {
+    for (name, of, deep, firm, wet) in KINDS {
+        let cover = Cell {
+            amount: of.amount_for(deep * MM, firm),
+            firm,
+            wet,
+        };
+        let site = Blocks { of, cover };
+        let mut field = Field::new(of);
+        let keys: Vec<_> = (0..4)
+            .map(|n| TileKey {
+                face: 0,
+                at: [n % 2, n / 2],
+            })
+            .collect();
+        // A weight of nothing lays the tiles.
+        for key in &keys {
+            let mut nothing = boot(key.at.map(|n| f64::from(n) * 1.6 + 0.8));
+            nothing.load = 0;
+            field.press(&nothing, &site);
+        }
+        struct Moved<'a>(&'a Blocks);
+        impl Site for Moved<'_> {
+            fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
+                self.0.lay(tile, ground, cells);
+                ground.iter_mut().for_each(|ground| *ground += 1);
+            }
+        }
+        let before = all(&field);
+        assert!(before > 0, "{name}: something lies there");
+        for site in [&Moved(&site) as &dyn Site, &site] {
+            for key in &keys {
+                field.ground_changed(*key, site);
+            }
+        }
+        assert!(!field.rests(), "{name}: all of it was looked at again");
+        let was: Vec<_> = keys.iter().map(|key| field.tile(*key).cloned()).collect();
+        while field.settle(&site) {}
+        for (key, was) in keys.iter().zip(was) {
+            let (was, is) = (was.unwrap(), field.tile(*key).unwrap());
+            for (was, is) in was.cells.iter().zip(&is.cells) {
+                assert!(
+                    was.amount.abs_diff(is.amount) <= 8,
+                    "{name}: {was:?} {is:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A tile that is let go is what the site says again, and is told of.
+#[test]
+fn a_forgotten_tile_is_as_it_was() {
+    let site = site(0);
+    let mut field = Field::new(site.of);
+    field.press(&boot([0.8, 0.8]), &site);
+    field.take_changed();
+    let key = TileKey {
+        face: 0,
+        at: [0, 0],
+    };
+    field.forget(key);
+    assert!(field.tile(key).is_none());
+    assert!(field.take_changed().contains(&key));
+    let sunk = field.press(&boot([0.8, 0.8]), &site);
+    assert!(sunk.deep > 100 * MM, "fresh snow again: {sunk:?}");
 }

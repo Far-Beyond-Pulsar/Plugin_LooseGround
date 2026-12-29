@@ -1,6 +1,6 @@
 //! Feet and wheels.
 
-use crate::cell::{Cell, SIDE, TileKey};
+use crate::cell::{Cell, IN_SQUARE_METRE, SIDE, TileKey};
 use crate::field::{Field, Part, Site, add, split};
 
 /// Places and lengths along the ground are in 1/256 of a cell.
@@ -9,7 +9,7 @@ pub const PLACE: i64 = 256;
 pub const TURN: i64 = 1 << 14;
 /// Cells around a tread that take what it pushes out.
 const RIM: usize = 2;
-/// Cells along the longest tread: 2 m.
+/// Cells along the longest tread: 1.6 m.
 const LONGEST: i64 = SIDE as i64;
 
 /// The shape of what stands on the ground: `half` its length and width.
@@ -110,7 +110,7 @@ impl Field {
             return Sunk::default();
         };
         let top = under.iter().map(|near| near.top).max().unwrap_or(solid);
-        // The highest it stands with the ground holding it: a cell is 1/1024 m².
+        // The highest it stands with the ground holding it.
         let holds = |height: i32| {
             let borne = under.iter().map(|near| {
                 let (cell, _, sunk) = pressed(self, near, height);
@@ -120,7 +120,7 @@ impl Field {
                     0
                 }
             });
-            borne.sum::<u64>() >= tread.load * 1024
+            borne.sum::<u64>() >= tread.load * IN_SQUARE_METRE
         };
         let (mut low, mut high) = (solid, top);
         while low < high {

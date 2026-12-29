@@ -20,7 +20,7 @@ impl Site for Bumps {
         });
         for (index, (ground, cell)) in ground.iter_mut().zip(cells).enumerate() {
             let on = [index % SIDE, index / SIDE];
-            let [x, y] = [0, 1].map(|n| f64::from(tile.at[n]) * 2.0 + on[n] as f64 / 32.0);
+            let [x, y] = [0, 1].map(|n| f64::from(tile.at[n]) * 1.6 + on[n] as f64 / 40.0);
             let bump = (x * 1.3).sin() * 12.0
                 + (y * 1.9 + x).sin() * 9.0
                 + (x * 5.0).sin() * (y * 6.0).cos() * 3.0;
@@ -32,7 +32,7 @@ impl Site for Bumps {
 }
 
 fn metres(m: f64) -> i64 {
-    (m * 32.0 * PLACE as f64) as i64
+    (m * 40.0 * PLACE as f64) as i64
 }
 
 fn turn(angle: f64) -> [i64; 2] {
