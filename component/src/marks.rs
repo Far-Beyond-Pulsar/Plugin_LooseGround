@@ -158,6 +158,17 @@ struct Work {
     stale: BTreeSet<TileKey>,
 }
 
+/// What is around a layer in a frame.
+struct Here<'a> {
+    place: Place,
+    /// The planet it lies on, by the id of its source.
+    own: Option<u64>,
+    sources: &'a [(&'static str, PlacedSource)],
+    skies: Option<Arc<Skies>>,
+    /// Where somebody looks or treads.
+    looks: &'a [DVec3],
+}
+
 struct Done {
     work: Work,
     /// The tiles that are other than before, or gone.
@@ -380,16 +391,14 @@ impl Marks {
 
     /// A frame: takes the last run's work, and starts the next if there is
     /// anything to do.
-    fn step(
-        &mut self,
-        trod: Vec<Tread>,
-        recipe: Recipe,
-        place: Place,
-        own: Option<u64>,
-        sources: &[(&'static str, PlacedSource)],
-        (skies, looks): (Option<Arc<Skies>>, &[DVec3]),
-        delta_seconds: f32,
-    ) {
+    fn step(&mut self, trod: Vec<Tread>, recipe: Recipe, here: Here<'_>, delta_seconds: f32) {
+        let Here {
+            place,
+            own,
+            sources,
+            skies,
+            looks,
+        } = here;
         let same = self.recipe == Some(recipe);
         if !same || !self.place.is_some_and(|own| own.same_ground(&place)) {
             self.reset(recipe, place);
@@ -756,7 +765,18 @@ pub fn update(ctx: &mut SystemContext<'_>) {
         let skies = weathered::skies(world, instance, &recipe, &place, &looks, seconds);
         if let Some(mut marks) = world.get_mut::<Marks>(instance) {
             marks.seen = end;
-            marks.step(trod, recipe, place, own, &sources, (skies, &looks), seconds);
+            marks.step(
+                trod,
+                recipe,
+                Here {
+                    place,
+                    own,
+                    sources: &sources,
+                    skies,
+                    looks: &looks,
+                },
+                seconds,
+            );
         }
     }
 }
