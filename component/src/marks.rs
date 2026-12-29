@@ -19,7 +19,7 @@ use pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_scene_model::{TransformValue, attachments};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::{ChangeLog, Everything, PlacedSource, Placement, Region, SolidSource};
-use pulsar_treads::soft::{Foot, Sky, Soft, SoftGround};
+use pulsar_treads::soft::{Foot, IsOpen, Soft, SoftGround};
 use pulsar_treads::{Kind, Tread};
 use pulsar_world_registry::systems::SystemContext;
 
@@ -210,7 +210,7 @@ impl Trodden {
 }
 
 impl SoftGround for Trodden {
-    fn at(&self, foot: &Foot, _: Sky<'_>) -> Option<Soft> {
+    fn at(&self, foot: &Foot, _: IsOpen<'_>) -> Option<Soft> {
         let Foot { place, pascals, .. } = *foot;
         if self.recipe.bounds.is_some_and(|bounds| !bounds.has(place)) {
             return Some(Soft::default());

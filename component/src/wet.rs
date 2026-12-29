@@ -16,7 +16,7 @@ use pulsar_scene_model::Transient;
 use pulsar_scenedb::phase::SimulateA;
 use pulsar_scenedb::{Entity, Subsystem, World};
 use pulsar_solids::map::{Grid, Land};
-use pulsar_treads::soft::{Foot, Sky, Soft, SoftGround};
+use pulsar_treads::soft::{Foot, IsOpen, Soft, SoftGround};
 
 use crate::weathered;
 
@@ -327,7 +327,7 @@ impl Puddles {
 }
 
 impl SoftGround for Puddles {
-    fn at(&self, foot: &Foot, sky: Sky<'_>) -> Option<Soft> {
+    fn at(&self, foot: &Foot, is_open: IsOpen<'_>) -> Option<Soft> {
         let Self { wet, from } = self;
         if foot.place.distance(*from) > REACH * 1.5 {
             return None;
@@ -335,7 +335,7 @@ impl SoftGround for Puddles {
         let level = foot.normal.as_dvec3().dot(wet.up) as f32;
         let there = wet.stands(foot.place, level);
         let is_pool = there.pool > 0.5;
-        if !is_pool && wet.film <= 0.0 || !sky() {
+        if !is_pool && wet.film <= 0.0 || !is_open() {
             return Some(Soft::default());
         }
         let film = Soft {
