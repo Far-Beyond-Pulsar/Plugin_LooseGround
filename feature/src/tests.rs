@@ -906,6 +906,111 @@ fn level_snow_is_lit_all_round_a_planet() {
     }
 }
 
+/// Snow on hills, at every level round an eye in their middle, is dark where
+/// the hills say so: a ray passes over nothing that it would have met, though
+/// it looks at coarse patches first.
+#[test]
+fn hills_shade_each_other_through_all_levels() {
+    use glam::{DVec3, Vec3};
+    use helio_loose_ground_api::*;
+    use std::sync::Arc;
+
+    let Some((device, queue)) = gpu() else { return };
+    const CELL: f64 = 0.025;
+    let hills = |x: f64, z: f64| {
+        1.1 * (x * 0.45).sin() * (z * 0.35).cos() + 0.12 * (x * 3.1 + z * 1.7).sin()
+    };
+    let deep = (0.2 / UNIT) as i32;
+    for cubes in [false, true] {
+        // Cubes are whole ones on whole ones.
+        let top = |x: f64, z: f64| {
+            let top = hills(x, z);
+            if cubes {
+                (top / CELL).round() * CELL
+            } else {
+                top
+            }
+        };
+        let keys = (0..4u8).flat_map(|level| {
+            let all = (-4..4).flat_map(|a| (-4..4).map(move |b| [a, b]));
+            all.map(move |at| PatchKey { level, face: 0, at })
+        });
+        let patches = keys.map(|key| {
+            let wide = CELL * f64::from(1u32 << key.level);
+            let side = SAMPLES as i32;
+            let samples = (0..side * side).map(|index| {
+                let at = [index % side - 1, index / side - 1];
+                let [x, z] = [0, 1].map(|n| (f64::from(key.at[n] * 64 + at[n]) + 0.5) * wide);
+                Sample {
+                    top: (top(x, z) / UNIT) as i32,
+                    lies: Sample::lies(deep, 0, 0),
+                }
+            });
+            (key, Arc::new(samples.collect::<Patch>()))
+        });
+        let layer = Arc::new(Layer {
+            id: 1,
+            look: Look {
+                stuff: Stuff::Snow,
+                cubes,
+            },
+            ground: Ground::Flat { cell: CELL },
+            cover: Sample::lies(deep, 0, 0),
+            weather: None,
+            around: Arc::new(Around::default()),
+            space: 0,
+        });
+        layer.around.show(patches.collect());
+        let camera = helio_core::GpuCameraUniforms::new(
+            glam::Mat4::IDENTITY,
+            helio_core::depth::perspective(0.5, 1.0, 0.05),
+            Vec3::new(0.0, 2.0, 0.0),
+            0.05,
+            1e4,
+            0,
+            [0.0; 2],
+            glam::Mat4::IDENTITY,
+        );
+        let mut frame = crate::frame::Frame::default();
+        let layers = std::slice::from_ref(&layer);
+        let (to, reach) = ((&device, &queue), crate::Reach::default());
+        frame.update(to, layers, &camera, DVec3::ZERO, [64; 2], reach);
+
+        // Where a place is lit or dark by more than the levels differ by.
+        let mut rays = Vec::new();
+        let mut dark = Vec::new();
+        for n in 0..96 * 96 {
+            let [x, z] = [n % 96, n / 96].map(|n| (f64::from(n) - 47.5) * 0.23);
+            for height in [0.08, 0.2, 0.5, 1.5] {
+                let from = DVec3::new(x, top(x, z) + 0.03, z);
+                let way = DVec3::new(0.8, height, 0.6).normalize();
+                let over = |n: i32| {
+                    let at = from + way * (0.1 * f64::from(n));
+                    at.y - hills(at.x, at.z)
+                };
+                let least = (3..200).map(over).fold(f64::MAX, f64::min);
+                if least.abs() > 0.15 || (least > 0.02 && height > 1.0) {
+                    rays.push((from.as_vec3(), way.as_vec3()));
+                    dark.push(least < 0.0);
+                }
+            }
+        }
+        let count = rays.len();
+        let shown = &frame.layers[&1];
+        let met = traced(&device, &queue, shown, RayClass::Occlusion, rays);
+        let is_dark = |hit: &helio_frame_api::rays::stream::SceneHit| hit.through()[0] < 0.5;
+        let wrong = met
+            .iter()
+            .zip(&dark)
+            .filter(|(hit, dark)| is_dark(hit) != **dark);
+        let wrong = wrong.count();
+        let shaded = dark.iter().filter(|dark| **dark).count();
+        println!("cubes {cubes}: {wrong} of {count} rays wrong, {shaded} dark");
+        assert!(shaded * 10 > count && shaded * 10 < 9 * count);
+        assert!(wrong * 200 < count, "cubes {cubes}: {wrong} of {count}");
+    }
+}
+
 /// What rays meet of a layer.
 fn traced(
     device: &wgpu::Device,

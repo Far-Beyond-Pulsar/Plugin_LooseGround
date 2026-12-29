@@ -125,8 +125,9 @@ fn trace_loose(ray: SceneRay, reach: f32) -> LooseHit {
         let ahead = select(run.at, 64.0 - run.at, run.rate > vec2<f32>(0.0));
         let sides = max(ahead, vec2<f32>(0.0)) / max(abs(run.rate), vec2<f32>(1e-9));
         let leaves = min(min(sides.x, sides.y), end - t);
-        // Nothing of the patch is higher than this.
-        let high = loose_over_eye(tops[slot]) + 0.1 * wide + 0.0125;
+        // Nothing of the patch is higher than this: a smooth top stays under
+        // the samples around it, and a cube is at most half of one over its.
+        let high = loose_over_eye(tops[slot]) + 0.0125;
         var s = 0.0;
         if run.over > high {
             if run.rise >= 0.0 { s = leaves; } else { s = min((high - run.over) / run.rise, leaves); }
@@ -203,6 +204,8 @@ fn trace_loose(ray: SceneRay, reach: f32) -> LooseHit {
             s = leaves_cell;
             over = after_over;
             if s >= leaves { break; }
+            // Up over all of the patch, and still rising.
+            if over > high && run.rise + 2.0 * s * run.bend >= 0.0 { break; }
             cells_left--;
             if cells_left == 0u { break; }
             let along_a = to_side.x <= to_side.y;

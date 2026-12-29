@@ -73,20 +73,19 @@ fn vs_smooth(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
     let f = loose_layer.faces[face];
     let cells = vec2<f32>(first - f.cell) + 0.5 * wide - f.part;
     let shape = spline(draw.slot, vec2<f32>(at), wide);
-    var over = loose_over_eye(top) + shape.x;
-    let flat_at = loose_place(f, cells, over);
-    let left = stays(distance(flat_at.at, loose_layer.eye.xyz));
-    over -= lies.depth * (1.0 - left);
+    let there = loose_place(f, cells, loose_over_eye(top) + shape.x);
+    let left = stays(distance(there.at, loose_layer.eye.xyz));
+    var lower = lies.depth * (1.0 - left);
     // The side of a level hangs down behind the next one's.
-    if hangs { over -= min(lies.depth, loose_edge(wide)); }
-    let there = loose_place(f, cells, over);
+    if hangs { lower += min(lies.depth, loose_edge(wide)); }
+    let world = there.at - there.up * lower;
 
     // A cell lower than those around it sees less of the sky.
     let sky = clamp(1.0 - 4.0 * shape.x / (0.05 * wide), 0.5, 1.0);
 
     var out: LooseVertex;
-    out.world = there.at;
-    out.clip = cameras[0].view_proj * vec4<f32>(there.at, 1.0);
+    out.world = world;
+    out.clip = cameras[0].view_proj * vec4<f32>(world, 1.0);
     out.normal = there.up;
     out.cells = cells;
     out.at = vec2<f32>(at);
@@ -159,20 +158,18 @@ fn vs_cubes(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let first = (draw.at * 64 + at + step_to) << vec2<u32>(level);
     let f = loose_layer.faces[face];
     let cells = vec2<f32>(first - f.cell) - f.part;
-    var over = loose_over_eye(high);
     let what = loose_lies(shown);
-    let flat_at = loose_place(f, cells, over);
-    let left = stays(distance(flat_at.at, loose_layer.eye.xyz));
-    over -= (what.depth + 0.0125) * (1.0 - left);
-    let there = loose_place(f, cells, over);
+    let there = loose_place(f, cells, loose_over_eye(high));
+    let left = stays(distance(there.at, loose_layer.eye.xyz));
+    let world = there.at - there.up * ((what.depth + 0.0125) * (1.0 - left));
     var normal = there.up;
     if side == 1u { normal = normalize(there.along_a); }
     if side == 2u { normal = normalize(there.along_b); }
     if side != 0u && here.x == 1u { normal = -normal; }
 
     var out: LooseVertex;
-    out.world = there.at;
-    out.clip = cameras[0].view_proj * vec4<f32>(there.at, 1.0);
+    out.world = world;
+    out.clip = cameras[0].view_proj * vec4<f32>(world, 1.0);
     out.normal = normal;
     // Within the cell, so that all of a cube is one cell's.
     out.cells = cells + (vec2<f32>(0.5) - vec2<f32>(step_to)) * wide * 0.98;
@@ -185,6 +182,9 @@ override HELIO_VIEW_CLIP: bool = false;
 
 @fragment
 fn fs_smooth(in: LooseVertex) -> GBufferOutput {
+    // Where hardly any lies the ground itself is seen, with what the cover
+    // puts on it.
+    if in.lies.x < 0.002 { discard; }
     let pixel_wide = max(length(fwidth(in.cells)), 1e-3);
     let draw = draws[in.draw];
     let wide = f32(1u << (draw.level_face & 0xffu));
@@ -193,6 +193,7 @@ fn fs_smooth(in: LooseVertex) -> GBufferOutput {
     return shaded(in, there, loose_out(there, rises), pixel_wide);
 }
 
+/// It keeps every pixel, so that one behind another is not worked out.
 @fragment
 fn fs_cubes(in: LooseVertex) -> GBufferOutput {
     let pixel_wide = max(length(fwidth(in.cells)), 1e-3);
@@ -202,9 +203,6 @@ fn fs_cubes(in: LooseVertex) -> GBufferOutput {
 
 fn shaded(in: LooseVertex, there: LoosePlace, shape: vec3<f32>, pixel_wide: f32) -> GBufferOutput {
     if HELIO_VIEW_CLIP && helio_view_clipped(cameras[0].view_info.y, cameras[0].clip_plane, in.world) { discard; }
-    // Where hardly any lies the ground itself is seen, with what the cover
-    // puts on it.
-    if in.lies.x < 0.002 { discard; }
     let f = loose_layer.faces[draws[in.draw].level_face >> 8u];
     let on = f.part + in.cells;
     let whole = floor(on);
