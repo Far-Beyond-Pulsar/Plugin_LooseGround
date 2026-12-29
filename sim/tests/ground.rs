@@ -1,0 +1,279 @@
+//! What must hold of loose ground whatever its numbers are.
+
+use loose_ground_sim::*;
+
+/// Flat ground under `deep` mm of loose stuff, `wet`.
+struct Flat {
+    of: Substance,
+    deep: i32,
+    firm: u8,
+    wet: u8,
+}
+
+impl Site for Flat {
+    fn lay(&self, _: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
+        ground.fill(0);
+        // How much lies `deep`: the depth of 64 units tells how tall each is.
+        let tall = self.of.depth(Cell {
+            amount: 6_400,
+            firm: self.firm,
+            wet: 0,
+        });
+        let amount = (i64::from(self.deep * MM) * 6_400 / i64::from(tall)) as u16;
+        cells.fill(Cell {
+            amount,
+            firm: self.firm,
+            wet: self.wet,
+        });
+    }
+}
+
+const KINDS: [(&str, Substance, i32, u8, u8); 4] = [
+    ("fresh snow", Substance::SNOW, 300, 0, 0),
+    ("mud", Substance::MUD, 120, 60, 200),
+    ("dry sand", Substance::SAND, 200, 0, 0),
+    ("damp sand", Substance::SAND, 200, 60, 90),
+];
+
+fn site(kind: usize) -> Flat {
+    let (_, of, deep, firm, wet) = KINDS[kind];
+    Flat {
+        of,
+        deep,
+        firm,
+        wet,
+    }
+}
+
+fn metres(m: f64) -> i64 {
+    (m * 32.0 * PLACE as f64).round() as i64
+}
+
+/// A boot of 28 x 10 cm with someone of 80 kg on it.
+fn boot(at: [f64; 2]) -> Tread {
+    Tread {
+        face: 0,
+        place: at.map(metres),
+        along: [TURN, 0],
+        sole: Sole::Round {
+            half: [metres(0.14), metres(0.05)],
+        },
+        load: 785,
+        push: [0, 0],
+    }
+}
+
+fn all(field: &Field) -> u64 {
+    field.tiles().map(|(_, tile)| tile.amount()).sum()
+}
+
+fn laid(field: &Field, site: &Flat) -> u64 {
+    let (mut ground, mut cells) = (vec![0; SIDE * SIDE], vec![Cell::default(); SIDE * SIDE]);
+    site.lay(
+        TileKey {
+            face: 0,
+            at: [0, 0],
+        },
+        &mut ground,
+        &mut cells,
+    );
+    cells.iter().map(|c| u64::from(c.amount)).sum::<u64>() * field.tiles().count() as u64
+}
+
+fn rest(field: &mut Field, site: &Flat) -> usize {
+    (0..5_000)
+        .find(|_| !field.settle(site))
+        .expect("it comes to rest")
+}
+
+fn height(field: &Field, at: [i32; 2]) -> i32 {
+    let side = SIDE as i32;
+    let key = TileKey {
+        face: 0,
+        at: at.map(|c| c.div_euclid(side)),
+    };
+    let on = at.map(|c| c.rem_euclid(side) as usize);
+    let index = on[1] * SIDE + on[0];
+    let tile = field.tile(key).expect("a tile there");
+    tile.ground[index] + field.substance().depth(tile.cells[index])
+}
+
+/// Nothing is made or lost, whoever walks and spins where, over the edges of tiles too.
+#[test]
+fn nothing_is_lost() {
+    for (kind, (name, ..)) in KINDS.into_iter().enumerate() {
+        let site = site(kind);
+        let mut field = Field::new(site.of);
+        for step in 0..60 {
+            let t = f64::from(step);
+            let mut tread = boot([t * 0.11 - 2.0, (t * 0.7).sin()]);
+            tread.along = [
+                ((t * 0.3).cos() * TURN as f64) as i64,
+                ((t * 0.3).sin() * TURN as f64) as i64,
+            ];
+            tread.push = [-tread.along[0], -tread.along[1]];
+            tread.load = 400 * (step as u64 % 9);
+            field.press(&tread, &site);
+            field.settle(&site);
+            assert_eq!(all(&field), laid(&field, &site), "{name} step {step}");
+        }
+        rest(&mut field, &site);
+        assert_eq!(all(&field), laid(&field, &site));
+    }
+}
+
+/// A print is as deep as such ground lets a person sink, and holds them the second time.
+#[test]
+fn a_boot_sinks_as_far_as_it_should() {
+    // Millimetres: fresh snow of 30 cm to near the ground, mud over the ankle, sand a little.
+    let expected = [(120, 270), (15, 120), (2, 40), (1, 25)];
+    for (kind, (least, most)) in expected.into_iter().enumerate() {
+        let site = site(kind);
+        let mut field = Field::new(site.of);
+        let first = field.press(&boot([1.0, 1.0]), &site);
+        let deep = first.deep / MM;
+        assert!(
+            (least..=most).contains(&deep),
+            "{}: {deep} mm",
+            KINDS[kind].0
+        );
+        if first.through {
+            continue;
+        }
+        let again = field.press(&boot([1.0, 1.0]), &site);
+        let more = (first.height - again.height) / MM;
+        assert!(
+            more <= deep / 2,
+            "{}: {more} mm more after {deep}",
+            KINDS[kind].0
+        );
+    }
+}
+
+/// Twice the weight never sinks less.
+#[test]
+fn more_weight_sinks_deeper() {
+    for (kind, (name, ..)) in KINDS.into_iter().enumerate() {
+        let site = site(kind);
+        let mut last = 0;
+        for load in [50, 200, 785, 2_000, 8_000, 40_000] {
+            let sunk = Field::new(site.of).press(
+                &Tread {
+                    load,
+                    ..boot([1.0, 1.0])
+                },
+                &site,
+            );
+            assert!(sunk.deep >= last, "{name} under {load} N");
+            last = sunk.deep;
+        }
+        assert!(last > 0);
+    }
+}
+
+/// What mud gives way with stands beside the print; snow mostly gets firmer.
+#[test]
+fn mud_has_a_rim_and_snow_has_little() {
+    let rim = |kind: usize| {
+        let site = site(kind);
+        let mut field = Field::new(site.of);
+        let sunk = field.press(&boot([1.0, 1.0]), &site);
+        rest(&mut field, &site);
+        let flat = site.deep * MM;
+        let beside = (24..40).map(|y| height(&field, [32, y])).max().unwrap();
+        f64::from(beside - flat) / f64::from(sunk.deep)
+    };
+    let (snow, mud) = (rim(0), rim(1));
+    assert!(mud > 0.15, "mud's rim is {mud} of the print's depth");
+    assert!(snow < 0.5 * mud, "snow's is {snow}, mud's {mud}");
+}
+
+/// A spinning wheel throws the ground out behind it.
+#[test]
+fn a_push_sends_it_that_way() {
+    let site = site(1);
+    let mut field = Field::new(site.of);
+    field.press(
+        &Tread {
+            push: [-TURN, 0],
+            ..boot([1.0, 1.0])
+        },
+        &site,
+    );
+    let sum = |cells: std::ops::Range<i32>| -> i64 {
+        let flat = site.deep * MM;
+        cells
+            .map(|x| i64::from((height(&field, [x, 32]) - flat).max(0)))
+            .sum()
+    };
+    let (behind, ahead) = (sum(20..32), sum(32..44));
+    assert!(behind > 4 * ahead.max(1), "{behind} behind, {ahead} ahead");
+}
+
+/// A heap slides until no side of it is steeper than the stuff stands.
+#[test]
+fn a_heap_rests_at_its_own_angle() {
+    struct Heap;
+    impl Site for Heap {
+        fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
+            ground.fill(0);
+            if tile.at == [0, 0] {
+                for y in 28..36 {
+                    for x in 28..36 {
+                        cells[y * SIDE + x].amount = 40_000;
+                    }
+                }
+            }
+        }
+    }
+    let of = Substance::SAND;
+    let mut field = Field::new(of);
+    // A feather's step wakes it.
+    field.press(
+        &Tread {
+            load: 100_000,
+            ..boot([1.0, 1.0])
+        },
+        &Heap,
+    );
+    let before = all(&field);
+    let steps = (0..20_000)
+        .find(|_| !field.settle(&Heap))
+        .expect("it comes to rest");
+    assert_eq!(all(&field), before);
+    let limit = CELL * of.stands[0] as i32 / 256;
+    let mut steepest = 0;
+    for y in 2..62 {
+        for x in 2..62 {
+            let here = height(&field, [x, y]);
+            for there in [[x + 1, y], [x, y + 1]] {
+                steepest = steepest.max((here - height(&field, there)).abs());
+            }
+        }
+    }
+    // What slid under a tread may be firmer and stand steeper; loose sand never does.
+    assert!(
+        steepest >= limit * 9 / 10,
+        "it stands at all: {steepest} of {limit}"
+    );
+    let firm = CELL * of.stands[1] as i32 / 256;
+    assert!(steepest <= firm, "{steepest} of {firm} after {steps} steps");
+}
+
+/// The same steps give the same ground, bit for bit.
+#[test]
+fn the_same_steps_give_the_same_ground() {
+    let walk = || {
+        let site = site(2);
+        let mut field = Field::new(site.of);
+        for step in 0..40 {
+            field.press(&boot([f64::from(step) * 0.2 - 3.0, 0.4]), &site);
+            field.settle(&site);
+        }
+        field
+            .tiles()
+            .map(|(key, tile)| (key, tile.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(walk(), walk());
+}
