@@ -11,6 +11,7 @@ use loose_ground_component::{
 };
 // Links the plugin's descriptor and `build`.
 use loose_ground_plugin as _;
+use pulsar_air::weather::{Weather, WeatherRegistration};
 use pulsar_events::EventHub;
 use pulsar_scene_model::SpawnObject;
 use pulsar_scene_model::attachments;
@@ -110,6 +111,24 @@ inventory::submit! {
     }
 }
 
+/// The weather that a test makes.
+struct SkyHere(Weather);
+
+inventory::submit! {
+    WeatherRegistration {
+        origin: env!("CARGO_PKG_NAME"),
+        name: "test.sky",
+        at: |world, places, into| {
+            let sky = world.query::<&SkyHere>().next().map(|(_, sky)| sky.0);
+            into.extend(places.iter().map(|place| sky.map(|sky| Weather {
+                day_warmth: sky.day_warmth - 0.0065 * place.y as f32,
+                warmth: sky.warmth - 0.0065 * place.y as f32,
+                ..sky
+            })));
+        },
+    }
+}
+
 struct Level {
     world: World,
     hub: EventHub,
@@ -173,6 +192,19 @@ impl Level {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// The weather is `weather` from now on.
+    fn weather(&mut self, weather: Weather) {
+        self.world.insert(self.who, SkyHere(weather));
+    }
+
+    /// `days` of it, of which each second of the game is an hour.
+    fn days(&mut self, days: f32) {
+        for _ in 0..(days * 24.0 * 60.0) as u32 {
+            self.frame();
+        }
+        self.rest();
     }
 
     fn marks(&self) -> &Marks {
@@ -561,5 +593,222 @@ fn who_looks_sees_what_lies_there() {
         let [x, y] = cell.map(|c| c.rem_euclid(QUADS as i64) as usize + 1);
         let top = f64::from(dug[&key][y * SAMPLES + x].top) * UNIT;
         assert!(top < 0.1, "it lies in the hole, not {top} m high");
+    }
+}
+
+/// Cold, still and overcast, with the snow of a winter on the land.
+fn winter() -> Weather {
+    Weather {
+        warmth: 265.0,
+        day_warmth: 265.0,
+        damp: 0.9,
+        soaked: 0.4,
+        lies: 30.0,
+        runs: 3600.0,
+        ..Weather::default()
+    }
+}
+
+const AT: DVec3 = DVec3::new(0.8, 0.0, 0.8);
+const BESIDE: DVec3 = DVec3::new(0.8, 0.0, 1.4);
+
+/// As much lies as the weather left there. More of it falls on a print and
+/// beside it, a storm fills the print, and in spring all of it is gone.
+#[test]
+fn snow_lies_as_the_weather_has_it() {
+    let mut level = Level::empty(
+        LooseGroundComponent {
+            depth: 0.8,
+            ..LooseGroundComponent::default()
+        },
+        None,
+        false,
+    );
+    level.weather(winter());
+    level.foot(AT, Vec3::Y, Vec3::X);
+    level.rest();
+    let depth = |level: &Level, at| level.marks().at(at).map(|lies| lies.depth);
+    let fresh = depth(&level, BESIDE).expect("a tile");
+    // 30 kg/m² of fresh snow, of 100 kg/m³.
+    assert!((0.25..0.35).contains(&fresh), "{fresh} m");
+    let print = fresh - depth(&level, AT).unwrap();
+    assert!(print > 0.1, "{print} m");
+
+    // 10 kg/m² in half a day. The land has it too.
+    level.weather(Weather {
+        snow: 0.01 / 43_200.0,
+        lies: 40.0,
+        ..winter()
+    });
+    level.days(0.5);
+    let more = depth(&level, BESIDE).expect("the print is still there");
+    assert!((0.07..0.13).contains(&(more - fresh)), "{fresh} m, then {more} m");
+    let left = more - depth(&level, AT).unwrap();
+    assert!(left > 0.0 && left < print, "{print} m deep, then {left} m");
+
+    level.weather(Weather {
+        wind: Vec3::X * 15.0,
+        lies: 40.0,
+        ..winter()
+    });
+    level.days(0.5);
+    assert_eq!(level.marks().count(), 0, "the storm filled it");
+
+    level.foot(AT, Vec3::Y, Vec3::X);
+    level.rest();
+    assert!(level.marks().count() > 0);
+    level.weather(Weather {
+        warmth: 285.0,
+        day_warmth: 285.0,
+        lies: 0.0,
+        ..winter()
+    });
+    level.days(3.0);
+    let gone = depth(&level, BESIDE).unwrap_or(0.0);
+    assert!(gone < 0.001, "{gone} m in spring");
+}
+
+/// A track dries, holds what goes over it, and is soft again after rain.
+#[test]
+fn mud_dries_and_rain_wets_it() {
+    let mut level = Level::empty(
+        LooseGroundComponent {
+            substance: LooseSubstance::Mud,
+            depth: 0.12,
+            wetness: 0.6,
+            ..LooseGroundComponent::default()
+        },
+        None,
+        false,
+    );
+    let warm = Weather {
+        warmth: 290.0,
+        day_warmth: 290.0,
+        damp: 0.5,
+        soaked: 0.5,
+        lies: 0.0,
+        ..winter()
+    };
+    level.weather(warm);
+    level.foot(AT, Vec3::Y, Vec3::X);
+    level.rest();
+    let at = |level: &Level| level.marks().at(AT).expect("a print");
+    let wet = at(&level);
+    assert!(wet.wetness > 0.5, "{wet:?}");
+    let sunk = level.marks().at(BESIDE).unwrap().depth - wet.depth;
+    assert!(sunk > 0.01, "{sunk} m");
+    level.weather(Weather {
+        damp: 0.2,
+        soaked: 0.0,
+        wind: Vec3::X * 4.0,
+        ..warm
+    });
+    level.days(3.0);
+    let dry = at(&level);
+    assert!(dry.wetness < 0.05 && dry.firmness > 0.9, "{dry:?}");
+    level.foot(AT, Vec3::Y, Vec3::X);
+    level.rest();
+    let held = at(&level);
+    assert!((held.depth - dry.depth).abs() < 0.001, "{dry:?}, {held:?}");
+    // 20 mm in half a day.
+    level.weather(Weather {
+        damp: 1.0,
+        soaked: 0.8,
+        rain: 0.02 / 43_200.0,
+        ..warm
+    });
+    level.days(0.5);
+    assert!(at(&level).wetness > 0.8, "{:?}", at(&level));
+    assert!(at(&level).firmness < 0.9);
+}
+
+/// Blowing sand covers tracks, and does not when it is wet or the air is still.
+#[test]
+fn a_storm_covers_tracks_in_dry_sand() {
+    for (wind, soaked, stays) in [(14.0, 0.0, false), (2.0, 0.0, true), (14.0, 0.9, true)] {
+        let mut level = Level::empty(
+            LooseGroundComponent {
+                substance: LooseSubstance::Sand,
+                depth: 0.3,
+                ..LooseGroundComponent::default()
+            },
+            None,
+            false,
+        );
+        level.weather(Weather {
+            warmth: 290.0,
+            day_warmth: 290.0,
+            // Nothing dries.
+            damp: 1.0,
+            wind: Vec3::X * wind,
+            soaked,
+            lies: 0.0,
+            ..winter()
+        });
+        level.foot(AT, Vec3::Y, Vec3::X);
+        level.days(0.25);
+        let is = level.marks().count() > 0;
+        assert_eq!(is, stays, "{wind} m/s, {soaked} wet");
+    }
+}
+
+/// Who looks is told of the weather: snow on the heights, none below, and more
+/// when it fell. A layer that does not follow it stays as it was.
+#[test]
+fn who_looks_sees_what_the_weather_left() {
+    use helio_loose_ground_api::{Eye, Layer, UNIT, wanted};
+    use loose_ground_component::shown;
+
+    for follows_weather in [true, false] {
+        let layer = LooseGroundComponent {
+            depth: 0.5,
+            follows_weather,
+            ..LooseGroundComponent::default()
+        };
+        let mut level = Level::empty(layer, None, false);
+        level.weather(winter());
+        let told = |level: &mut Level| -> (Arc<Layer>, f64) {
+            let eye = Eye {
+                at: AT,
+                levels: 3,
+                reach: 2,
+            };
+            let start = Instant::now();
+            loop {
+                shown::update(&mut level.world);
+                let layers = shown::publish(&level.world, &mut Vec::new()).expect("a layer");
+                let layers: &Vec<Arc<Layer>> = layers.downcast_ref().expect("layers");
+                layers[0].around.look(1, eye);
+                level.frame();
+                let patches = layers[0].around.patches();
+                let first = wanted(0, [32, 32], &eye)[0];
+                if let (Some(patch), false) = (patches.get(&first), shown::settling(&level.world)) {
+                    // Since a while: the weather is asked for twice a second.
+                    if start.elapsed() > Duration::from_millis(700) {
+                        return (layers[0].clone(), f64::from(patch[500].top) * UNIT);
+                    }
+                }
+                assert!(start.elapsed() < Duration::from_secs(60), "it is all told");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let (layer, top) = told(&mut level);
+        if !follows_weather {
+            assert!(layer.weather.is_none());
+            assert!((top - 0.5).abs() < 0.001, "{top} m");
+            continue;
+        }
+        assert!((top - 0.3).abs() < 0.03, "{top} m");
+        let cover = f64::from(layer.cover & 0xffff) * UNIT;
+        assert!((top - cover).abs() < 0.005, "{top} m, and {cover} m beyond");
+        let weather = layer.weather.as_ref().expect("a weather");
+        assert!((weather.lapse - 0.0065).abs() < 1e-4, "{}", weather.lapse);
+        level.weather(Weather {
+            lies: 5.0,
+            runs: 0.0,
+            ..winter()
+        });
+        let (_, less) = told(&mut level);
+        assert!((less - 0.05).abs() < 0.01, "{less} m");
     }
 }

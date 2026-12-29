@@ -1,6 +1,7 @@
 //! What lies on the ground.
 
 use engine_class_derive::{engine_class, world_component};
+use helio_loose_ground_api::Stuff;
 use loose_ground_sim::{Cell, MM, Substance};
 use pulsar_reflection::Reflectable;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,14 @@ impl LooseSubstance {
             Self::Snow => 0.33,
             Self::Mud => 0.55 - 0.28 * wet,
             Self::Sand => 0.6 + 0.15 * wet,
+        }
+    }
+
+    pub fn stuff(self) -> Stuff {
+        match self {
+            Self::Snow => Stuff::Snow,
+            Self::Mud => Stuff::Mud,
+            Self::Sand => Stuff::Sand,
         }
     }
 
@@ -70,7 +79,8 @@ pub struct LooseGroundComponent {
     pub enabled: bool,
     #[property(category = "Ground")]
     pub substance: LooseSubstance,
-    /// How deep it lies where nobody trod, in metres.
+    /// How deep it lies where nobody trod, in metres. For snow under a weather,
+    /// the most that lies.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Ground")]
     pub depth: f32,
     /// How firm it is there: 0 is fresh and loose, 1 as firm as it gets.
@@ -80,6 +90,11 @@ pub struct LooseGroundComponent {
     /// soaked ground carries less.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Ground")]
     pub wetness: f32,
+    /// The weather does its part, in a level that has any: snow lies where it
+    /// fell and melts when it is warm, mud dries and freezes, rain wets, and
+    /// wind and snowfall fill marks. Off: it stays as it is here.
+    #[property(category = "Ground")]
+    pub follows_weather: bool,
     /// One surface, or small cubes for a world of blocks.
     #[property(category = "Ground")]
     pub look: LooseLook,
@@ -100,6 +115,7 @@ impl Default for LooseGroundComponent {
             depth: 0.2,
             firmness: 0.0,
             wetness: 0.0,
+            follows_weather: true,
             look: LooseLook::Smooth,
             bounded: false,
             size: [50.0, 20.0, 50.0],

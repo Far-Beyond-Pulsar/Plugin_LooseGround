@@ -16,7 +16,7 @@ struct LooseFace {
     /// The eye's cell, and where in it.
     part: vec2<f32>,
     cell: vec2<i32>,
-    /// Whether any of it can be near the eye.
+    /// Whether the eye is over it.
     near: u32,
     _pad: u32,
 }
@@ -44,6 +44,16 @@ struct LooseLayer {
     screen: vec2<f32>,
     /// The slot of the authored space it is in.
     space: u32,
+    /// What it takes to know what the weather leaves (`loose_ground_weather`):
+    /// how much colder each metre up is (K), how deep a kg/m² lies (m, 0
+    /// without weather), and the most that lies anywhere.
+    lapse: f32,
+    deep: f32,
+    most: u32,
+    /// The land around the eye, and 1 if `loose_lands` has the rest.
+    near: vec4<f32>,
+    /// How high the eye is over 0 of the heights, m.
+    high: f32,
 }
 
 const LOOSE_UNIT: f32 = 1.0 / 64000.0;
@@ -110,7 +120,8 @@ fn loose_place(f: LooseFace, cells: vec2<f32>, over: f32) -> LoosePlace {
 /// Where a place of the frame is on the ground.
 struct LooseSpot {
     face: u32,
-    /// From the eye's, in cells.
+    /// From the eye's, in cells. On a face that the eye is not over, from its
+    /// middle.
     cells: vec2<f32>,
     /// Metres over the eye.
     over: f32,
@@ -136,12 +147,17 @@ fn loose_spot(at: vec3<f32>) -> LooseSpot {
     }
     let f = loose_layer.faces[face];
     let to = vec3<f32>(dot(d, f.a.xyz), dot(d, f.b.xyz), dot(d, f.up.xyz));
-    let t = vec2<f32>(f.a.w, f.b.w);
-    // How much the tangents grow, without taking large numbers from each other.
-    let more = (to.xy - t * to.z) / (f.up.w + to.z);
-    let turn = loose_atan(more / (1.0 + t * (t + more)));
     let eye = vec3<f32>(f.eye_at, f.up.w);
     let whole = eye + to;
+    var turn: vec2<f32>;
+    if f.near != 0u {
+        let t = vec2<f32>(f.a.w, f.b.w);
+        // How much the tangents grow, without taking large numbers from each other.
+        let more = (to.xy - t * to.z) / (f.up.w + to.z);
+        turn = loose_atan(more / (1.0 + t * (t + more)));
+    } else {
+        turn = atan(whole.xy / whole.z);
+    }
     let long = length(whole);
     let over = (2.0 * dot(eye, to) + dot(to, to)) / (long + far);
     let up = (f.a.xyz * whole.x + f.b.xyz * whole.y + f.up.xyz * whole.z) / long;

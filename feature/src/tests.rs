@@ -63,6 +63,163 @@ fn the_pipelines_are_valid() {
     assert!(error.is_none(), "{error:?}");
 }
 
+/// What `source`, whose `main` is run for each of `count`, writes: `stride`
+/// bytes for each at binding 2, from the uniform and the list at 0 and 1.
+fn answers(
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    (source, snippets): (&str, &[ShaderSnippet]),
+    [uniform, input]: [&[u8]; 2],
+    count: u32,
+    stride: u64,
+) -> Vec<u8> {
+    use wgpu::util::DeviceExt;
+    let module = helio_core::shader::module_with(device, "loose ground test", source, snippets);
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let buffer = |contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let uniform = buffer(uniform, wgpu::BufferUsages::UNIFORM);
+    let input = buffer(input, wgpu::BufferUsages::STORAGE);
+    let size = u64::from(count) * stride;
+    let make = |usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let output = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let read = make(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let mut binding = 0;
+    let entries = [&uniform, &input, &output].map(|buffer| {
+        binding += 1;
+        wgpu::BindGroupEntry {
+            binding: binding - 1,
+            resource: buffer.as_entire_binding(),
+        }
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(count, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
+    queue.submit([encoder.finish()]);
+    read.slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let data = read.slice(..).get_mapped_range().unwrap();
+    data.to_vec()
+}
+
+/// What the weather leaves is the same for the ground around the eye, which
+/// the game lays, and for the cover further away.
+#[test]
+fn the_weather_leaves_the_same_near_and_far() {
+    use glam::{DVec3, Vec3, Vec4};
+    use helio_loose_ground_api::weather::{Climate, Weathered};
+    use helio_loose_ground_api::{Around, Ground, Layer, Look, Sample, Stuff, UNIT};
+
+    let Some((device, queue)) = gpu() else { return };
+    let source = "//!use helio_prelude
+//!use loose_ground_place
+//!use loose_ground_look
+//!use loose_ground_weather
+@group(0) @binding(0) var<uniform> loose_layer: LooseLayer;
+@group(0) @binding(1) var<storage, read> loose_lands: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> left: array<u32>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let land = loose_lands[id.x];
+    left[id.x] = loose_weathered(land.xyz, land.w);
+}";
+    let mut lands = Vec::new();
+    for warmth in [250.0, 262.0, 268.5, 272.0, 275.0, 281.0, 300.0] {
+        for snow in [0.0, 3.0, 60.0] {
+            for soaked in [0.0, 0.07, 0.2, 0.5, 1.0] {
+                for height in [-200.0, 0.0, 900.0, 5000.0] {
+                    lands.push(Vec4::new(warmth, snow, soaked, height));
+                }
+            }
+        }
+    }
+    let (lapse, deep) = (0.0065, 0.009);
+    let most = Sample::lies((0.4 / UNIT) as i32, 30, 0);
+    for stuff in [Stuff::Snow, Stuff::Mud, Stuff::Sand] {
+        let layer = Layer {
+            id: 1,
+            look: Look { stuff, cubes: false },
+            ground: Ground::Flat { cell: 0.025 },
+            cover: 0,
+            weather: Some(Climate {
+                lapse,
+                deep,
+                most,
+                near: Weathered::default(),
+                lands: None,
+            }),
+            around: std::sync::Arc::new(Around::default()),
+            space: 0,
+        };
+        let row = crate::frame::GpuLayer::of(
+            &layer,
+            DVec3::ZERO,
+            Vec3::ZERO,
+            crate::Reach::default(),
+            [64, 64],
+        );
+        let snippets = [crate::pass::PLACE, crate::pass::LOOK, crate::pass::WEATHER];
+        let data = answers(
+            (&device, &queue),
+            (source, &snippets),
+            [bytemuck::bytes_of(&row), bytemuck::cast_slice(&lands)],
+            lands.len() as u32,
+            4,
+        );
+        for (land, left) in lands.iter().zip(bytemuck::cast_slice::<u8, u32>(&data)) {
+            let of = Weathered {
+                warmth: land.x,
+                snow: land.y,
+                soaked: land.z,
+                _pad: 0.0,
+            };
+            let lies = of.lies(stuff, lapse, land.w);
+            let depth = (f64::from(lies.load * deep) / UNIT).min(f64::from(most & 0xffff));
+            let share = |part: f32| (part * 255.0).round() as u8;
+            let right = [
+                depth as u32,
+                u32::from(share(lies.firm).max(30)),
+                share(lies.wet).into(),
+            ];
+            let left = [left & 0xffff, left >> 16 & 0xff, left >> 24];
+            // 1/16 mm, and one step of a share.
+            let same = left.iter().zip(right).zip([4, 1, 1]);
+            for ((left, right), may) in same {
+                assert!(left.abs_diff(right) <= may, "{stuff:?} {land}: {left}, {right}");
+            }
+        }
+    }
+}
+
 /// Places near the eye from the shaders' 32 bits, against 64: on flat ground
 /// far from the origin and round a planet of the Earth's size, in the middle
 /// of a face, near its corner and over its edge.
@@ -70,7 +227,6 @@ fn the_pipelines_are_valid() {
 fn a_cell_is_where_the_ground_has_it() {
     use glam::{DQuat, DVec3, IVec4, Vec3, Vec4};
     use helio_loose_ground_api::{Around, Ground, Layer, Look, Stuff};
-    use wgpu::util::DeviceExt;
 
     let Some((device, queue)) = gpu() else { return };
     const RADIUS: f64 = 6_371_000.0;
@@ -130,20 +286,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let g = loose_layer.faces[spot.face];
     places[id.x * 3u + 2u] = vec4<f32>(vec2<f32>(g.cell - c.xy) + g.part + spot.cells, dot(there.up, spot.up), 0.0);
 }";
-    let module = helio_core::shader::module_with(
-        &device,
-        "loose ground place test",
-        source,
-        &[crate::pass::PLACE],
-    );
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &module,
-        entry_point: Some("main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
     for (ground, first) in grounds {
         let eye_over = 212.37;
         let first = if first == [0, 0] {
@@ -161,11 +303,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             },
             ground,
             cover: 0,
+            weather: None,
             around: std::sync::Arc::new(Around::default()),
             space: 0,
         };
         let row = crate::frame::GpuLayer::of(&layer, eye, near, crate::Reach::default(), [64, 64]);
-        let row = row.expect("the eye is near");
         // Up to 750 m away, and under the eye's feet.
         let mut cells = Vec::new();
         for (x, y) in [
@@ -180,53 +322,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 cells.push(IVec4::new(first[0] + x, first[1] + y, top, 0));
             }
         }
-        let buffer = |contents: &[u8], usage| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents,
-                usage,
-            })
-        };
-        let uniform = buffer(bytemuck::bytes_of(&row), wgpu::BufferUsages::UNIFORM);
-        let input = buffer(bytemuck::cast_slice(&cells), wgpu::BufferUsages::STORAGE);
-        let size = cells.len() as u64 * 48;
-        let make = |usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
-        let output = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-        let read = make(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
-        let entries = [&uniform, &input, &output].map(|buffer| buffer.as_entire_binding());
-        let mut binding = 0;
-        let entries = entries.map(|resource| {
-            binding += 1;
-            wgpu::BindGroupEntry {
-                binding: binding - 1,
-                resource,
-            }
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(cells.len() as u32, 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
-        queue.submit([encoder.finish()]);
-        read.slice(..)
-            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let data = read.slice(..).get_mapped_range().unwrap();
+        let data = answers(
+            (&device, &queue),
+            (source, &[crate::pass::PLACE]),
+            [bytemuck::bytes_of(&row), bytemuck::cast_slice(&cells)],
+            cells.len() as u32,
+            48,
+        );
         let places: &[[Vec4; 3]] = bytemuck::cast_slice(&data);
         for (c, [at, along, back]) in cells.iter().zip(places) {
             let there = |x: i32| truth(&ground, 0, [c.x + x, c.y], f64::from(c.z) / 64_000.0);
@@ -283,6 +385,7 @@ fn trodden(cubes: bool) -> std::sync::Arc<helio_loose_ground_api::Layer> {
         },
         ground: Ground::Flat { cell: 0.025 },
         cover: Sample::lies((0.2 / UNIT) as i32, 0, 0),
+        weather: None,
         around: Arc::new(Around::default()),
         space: 0,
     };

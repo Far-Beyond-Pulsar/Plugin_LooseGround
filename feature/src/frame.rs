@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use glam::{DVec3, IVec2, Vec2, Vec3, Vec4};
 use helio_core::upload::write_buffer;
 use helio_core::GpuCameraUniforms;
+use helio_loose_ground_api::weather::{Climate, Lands, Weathered, LANDS};
 use helio_loose_ground_api::{Eye, Ground, Layer, Patch, PatchKey, Patches, QUADS, SAMPLES};
 
 /// How far around the eye it is known, and how far it is a surface.
@@ -62,6 +63,11 @@ pub(crate) struct GpuLayer {
     sink: Vec2,
     screen: Vec2,
     space: u32,
+    lapse: f32,
+    deep: f32,
+    most: u32,
+    around: Vec4,
+    high: f32,
     _pad: [u32; 3],
 }
 
@@ -87,15 +93,16 @@ const PATCH_BYTES: u64 = (SAMPLES * SAMPLES * 8) as u64;
 const EMPTY: [u32; 4] = [0, 0, 0, u32::MAX];
 
 impl GpuLayer {
-    /// The layer from `eye` (the world), which is at `near` in the frame.
-    /// None from so high above it that none of it is seen.
+    /// The layer from `eye` (the world), which is at `near` in the frame. From
+    /// higher than [`HIGHEST`] only its colour is seen, and no patch is asked
+    /// for (`levels` is 0).
     pub fn of(
         layer: &Layer,
         eye: DVec3,
         near: Vec3,
         reach: Reach,
         screen: [u32; 2],
-    ) -> Option<Self> {
+    ) -> Self {
         let whole = |cells: f64| {
             let first = cells.floor();
             (first as i32, (cells - first) as f32)
@@ -104,6 +111,9 @@ impl GpuLayer {
         let mut put =
             |n: usize, sides: [DVec3; 3], tangents: [f64; 2], from: DVec3, cells: [f64; 2]| {
                 let [up, a, b] = sides.map(|side| side.as_vec3());
+                // A face on the other side has no place for the eye.
+                let over = tangents.iter().all(|t| t.abs() < 20.0) && from.z >= 0.0;
+                let [tangents, cells] = if over { [tangents, cells] } else { [[0.0; 2]; 2] };
                 let [x, y] = cells.map(whole);
                 faces[n] = GpuFace {
                     a: a.extend(tangents[0] as f32),
@@ -112,7 +122,7 @@ impl GpuLayer {
                     eye_at: from.truncate().as_vec2(),
                     part: Vec2::new(x.1, y.1),
                     cell: IVec2::new(x.0, y.0),
-                    near: 1,
+                    near: u32::from(over),
                     _pad: 0,
                 };
             };
@@ -137,10 +147,6 @@ impl GpuLayer {
                 let local = eye - middle;
                 for (n, sides) in ways.into_iter().enumerate() {
                     let [up, a, b] = sides.map(|side| side.dot(local));
-                    // A face on the other side has no place for the eye.
-                    if up <= 0.05 * local.length() {
-                        continue;
-                    }
                     let cells = [a.atan2(up) / cell, b.atan2(up) / cell];
                     let from = DVec3::new(a, b, up);
                     put(n, sides, [a / up, b / up], from, cells);
@@ -148,10 +154,9 @@ impl GpuLayer {
                 (cell, local.length(), local.length() - radius)
             }
         };
-        if height.is_nan() || height.abs() >= HIGHEST {
-            return None;
-        }
-        let (height, part) = whole(height * UNITS);
+        let high = height as f32;
+        let near_enough = height.abs() < HIGHEST;
+        let (height, part) = whole(if near_enough { height * UNITS } else { 0.0 });
         let metres = match layer.ground {
             Ground::Flat { cell } => cell,
             Ground::Round { radius, cell, .. } => radius * cell,
@@ -159,7 +164,9 @@ impl GpuLayer {
         // To the nearest side of the last level drawn as a surface.
         let end = f64::from(reach.patches.max(2) - 1) * QUADS as f64 * metres;
         let end = (end * f64::from(1u32 << (reach.near.max(1) - 1))) as f32;
-        Some(Self {
+        let weather = layer.weather.as_ref();
+        let lands = weather.is_some_and(|weather| weather.lands.is_some());
+        Self {
             faces,
             eye: near.extend(far as f32),
             cell: cell as f32,
@@ -169,12 +176,21 @@ impl GpuLayer {
             cubes: u32::from(layer.look.cubes),
             cover: layer.cover,
             mask: 0,
-            levels: u32::from(reach.levels),
+            levels: if near_enough { reach.levels.into() } else { 0 },
             sink: Vec2::new(end * 0.55, end * 0.95),
             screen: Vec2::new(screen[0] as f32, screen[1] as f32),
             space: layer.space,
+            lapse: weather.map_or(0.0, |weather| weather.lapse),
+            deep: weather.map_or(0.0, |weather| weather.deep),
+            most: weather.map_or(0, |weather| weather.most),
+            around: weather.map_or(Vec4::ZERO, |weather| {
+                let near = weather.near;
+                let lands = f32::from(u8::from(lands));
+                Vec4::new(near.warmth, near.snow, near.soaked, lands)
+            }),
+            high,
             _pad: [0; 3],
-        })
+        }
     }
 }
 
@@ -220,6 +236,9 @@ pub(crate) struct Shown {
     pub uniform: wgpu::Buffer,
     pub samples: wgpu::Buffer,
     pub table: wgpu::Buffer,
+    /// The land under the weather all round a planet.
+    pub lands: wgpu::Buffer,
+    land: Option<Lands>,
     /// The highest top of each patch, for the rays.
     pub tops: wgpu::Buffer,
     pub draws: wgpu::Buffer,
@@ -289,13 +308,14 @@ impl Frame {
             let sees = camera
                 .coordinate_space()
                 .is_none_or(|space| space == layer.space);
-            let row = GpuLayer::of(layer, eye, near, reach, screen).filter(|_| sees);
-            let Some(mut row) = row else {
+            if !sees {
                 continue;
-            };
+            }
+            let mut row = GpuLayer::of(layer, eye, near, reach, screen);
+            // From so high it still says around whom the weather is.
             let look = Eye {
                 at: eye,
-                levels: reach.levels,
+                levels: row.levels as u8,
                 reach: reach.patches,
             };
             layer.around.look(self.who, look);
@@ -303,7 +323,12 @@ impl Frame {
             let shown = shown.or_insert_with(|| Shown::new(device, 256));
             shown.seen = true;
             shown.cubes = layer.look.cubes;
-            shown.take(device, queue, layer.around.patches());
+            let patches = match row.levels {
+                0 => Arc::default(),
+                _ => layer.around.patches(),
+            };
+            shown.take(device, queue, patches);
+            shown.lands(queue, layer.weather.as_ref());
             row.mask = (shown.table.size() / 16) as u32 - 1;
             shown.choose(queue, &row, reach, |place, radius| {
                 in_view(&planes, place, radius)
@@ -340,6 +365,12 @@ impl Shown {
                 storage,
             ),
             table: buffer("loose ground table", entries * 16, storage),
+            lands: buffer(
+                "loose ground lands",
+                (6 * LANDS * LANDS * size_of::<Weathered>()) as u64,
+                storage,
+            ),
+            land: None,
             tops: buffer("loose ground tops", u64::from(room) * 4, storage),
             draws: buffer("loose ground draws", u64::from(room) * 4 * 16, storage),
             count: 0,
@@ -351,6 +382,17 @@ impl Shown {
             rows: Vec::new(),
             made: 0,
             seen: false,
+        }
+    }
+
+    /// Sends the land that the weather is over, when it is other than before.
+    fn lands(&mut self, queue: &wgpu::Queue, weather: Option<&Climate>) {
+        let Some(lands) = weather.and_then(|weather| weather.lands.as_ref()) else {
+            return;
+        };
+        if !self.land.as_ref().is_some_and(|own| Arc::ptr_eq(own, lands)) {
+            write_buffer(queue, &self.lands, 0, bytemuck::cast_slice(lands));
+            self.land = Some(lands.clone());
         }
     }
 

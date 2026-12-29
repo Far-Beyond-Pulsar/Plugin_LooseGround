@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::cell::{Cell, SIDE, Tile, TileKey};
+use crate::cell::{Cell, SIDE, Since, Tile, TileKey};
 use crate::substance::{Substance, Table};
 
 /// The ground as nobody has touched it.
@@ -11,6 +11,20 @@ pub trait Site {
     /// Fills in how high the solid ground of `tile` is (1/64 mm) and what lies on it. False while
     /// that is not known: it is a guess then.
     fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) -> bool;
+
+    /// What the weather has done to `tile` by now, whose middle is `height` high (1/64 mm). It
+    /// stays the same where there is no weather.
+    fn since(&self, _tile: TileKey, _height: i32) -> Since {
+        Since::default()
+    }
+}
+
+/// `tile` as nobody has touched it, and whether that is known.
+pub(crate) fn lay(tile: TileKey, site: &dyn Site) -> (Tile, bool) {
+    let mut new = Tile::new();
+    let known = site.lay(tile, &mut new.ground, &mut new.cells);
+    new.since = site.since(tile, new.middle());
+    (new, known)
 }
 
 /// Loose ground of one substance.
@@ -66,8 +80,8 @@ impl Field {
         let Some(own) = self.tiles.get_mut(&tile) else {
             return;
         };
-        let mut new = Tile::new();
-        if !site.lay(tile, &mut new.ground, &mut new.cells) {
+        let (new, known) = lay(tile, site);
+        if !known {
             return;
         }
         for (index, new) in new.ground.iter().enumerate() {
@@ -114,8 +128,8 @@ impl Field {
 
     pub(crate) fn laid(&mut self, key: TileKey, site: &dyn Site) -> &Tile {
         self.tiles.entry(key).or_insert_with(|| {
-            let mut tile = Tile::new();
-            if !site.lay(key, &mut tile.ground, &mut tile.cells) {
+            let (tile, known) = lay(key, site);
+            if !known {
                 self.guessed.insert(key);
             }
             Arc::new(tile)

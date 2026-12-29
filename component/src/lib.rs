@@ -8,6 +8,7 @@
 //! - [`place`]: where a cell of it is, on flat ground and round a planet.
 //! - [`site`]: what lies where nobody trod: the component's word over whatever
 //!   is solid there.
+//! - `weathered`: what the weather made of that.
 //! - [`shown`]: both together around whoever looks, for what draws it.
 //!
 //! The ground itself is `loose_ground_sim`, which knows no engine. This crate
@@ -21,6 +22,7 @@ pub mod settings;
 #[cfg(feature = "gpu")]
 pub mod shown;
 mod site;
+mod weathered;
 
 pub use component::{LooseGroundComponent, LooseSubstance};
 pub use kept::LooseGroundMarksComponent;

@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use glam::DVec3;
+use helio_loose_ground_api::weather::Climate;
 use helio_loose_ground_api::{
     Around, Eye, Ground as Shape, LEVELS, Layer, Look, Patch, PatchKey, Patches, QUADS, SAMPLES,
-    Sample, Stuff, wanted,
+    Sample, wanted,
 };
 use loose_ground_sim::{Cell, PLACE, SIDE, Substance, Tile, TileKey};
 use parking_lot::Mutex;
@@ -23,10 +24,11 @@ use pulsar_solids::round::{FACES, RoundArea};
 use pulsar_solids::{PlacedSource, Region};
 use rayon::prelude::*;
 
-use crate::component::{LooseGroundComponent, LooseLook, LooseSubstance};
+use crate::component::{LooseGroundComponent, LooseLook};
 use crate::marks::{Changed, Changes, Marks, Recipe, ground_of};
 use crate::place::{CELL, Place};
 use crate::site::{Ground, Square};
+use crate::weathered::{self, Far, Skies};
 
 /// Patches one run lays at most: a run ends soon, so that a mark waits for few.
 const LAID_AT_ONCE: usize = 24;
@@ -47,6 +49,8 @@ pub struct Shown {
     around: Arc<Around>,
     recipe: Option<Recipe>,
     place: Option<Place>,
+    skies: Option<Arc<Skies>>,
+    far: Far,
     untrodden: BTreeMap<PatchKey, Untrodden>,
     patches: Patches,
     /// What is wanted, nearest and finest first, and around which patches.
@@ -72,6 +76,8 @@ impl Default for Shown {
             around: Arc::default(),
             recipe: None,
             place: None,
+            skies: None,
+            far: Far::default(),
             untrodden: BTreeMap::new(),
             patches: Patches::new(),
             wanted: Vec::new(),
@@ -200,6 +206,7 @@ impl Shown {
         own: Option<u64>,
         sources: &[(&'static str, PlacedSource)],
         marks: Option<&Marks>,
+        skies: Option<Arc<Skies>>,
     ) {
         let same = self.place.is_some_and(|own| own.same_ground(&place));
         if self.recipe != Some(recipe) || !same {
@@ -210,6 +217,7 @@ impl Shown {
         new |= self.want(&place);
         self.changes.read(&place, own, sources, &mut self.dug);
         self.dig(&place);
+        self.turn(skies);
         self.follow(marks);
         if new {
             self.around.show(self.patches.clone());
@@ -221,7 +229,7 @@ impl Shown {
         if jobs.is_empty() {
             return;
         }
-        let ground = recipe.ground(place, own, sources);
+        let ground = recipe.ground(place, own, sources, self.skies.clone());
         let back = Arc::new(Mutex::new(None));
         self.back = Some(back.clone());
         rayon::spawn(move || {
@@ -297,6 +305,38 @@ impl Shown {
         self.loading.retain(|key| keep.contains(key));
         self.around_which = around;
         self.patches.len() != before
+    }
+
+    /// Everything is laid again when other weather made something else of it.
+    fn turn(&mut self, skies: Option<Arc<Skies>>) {
+        let turn = |skies: &Option<Arc<Skies>>| skies.as_ref().map(|skies| skies.turn);
+        if turn(&self.skies) != turn(&skies) {
+            self.loading.extend(self.untrodden.keys());
+            self.again = Some(Instant::now());
+        }
+        self.skies = skies;
+    }
+
+    /// Those who look at it.
+    pub(crate) fn eyes(&self) -> impl Iterator<Item = DVec3> {
+        self.around.eyes().into_iter().map(|eye| eye.at)
+    }
+
+    /// What the renderer is told of the weather, and what lies around who looks.
+    fn climate(&self, place: &Place, cover: Cell) -> (Option<Climate>, Cell) {
+        let Some(skies) = &self.skies else {
+            return (None, cover);
+        };
+        let spot = place.spot(self.eyes().next().unwrap_or(place.above(0, [0.0; 2], 0.0)));
+        let near = skies.land(spot.face, spot.place.map(|p| p as f64 / PLACE as f64));
+        let climate = Climate {
+            lapse: skies.lapse,
+            deep: skies.deep(),
+            most: sample(&self.recipe.map_or(Substance::SNOW, |r| r.substance), 0, cover).lies,
+            near,
+            lands: self.far.lands(),
+        };
+        (Some(climate), skies.cover(&near, spot.height as f32))
     }
 
     /// The patches over ground that changed are laid again.
@@ -522,7 +562,13 @@ pub fn update(world: &mut World) {
         let (place, own) = ground_of(object, &sources);
         let recipe = Recipe::of(world, object, &layer);
         let mut shown = world.remove::<Shown>(instance).unwrap_or_default();
-        shown.step(recipe, place, own, &sources, world.get::<Marks>(instance));
+        let eyes: Vec<DVec3> = shown.eyes().collect();
+        let skies = weathered::skies(world, instance, &recipe, &place, &eyes, 0.0);
+        if skies.is_some() && !eyes.is_empty() {
+            shown.far.go_on(world, &place);
+        }
+        let marks = world.get::<Marks>(instance);
+        shown.step(recipe, place, own, &sources, marks, skies);
         world.insert(instance, shown);
     }
 }
@@ -540,7 +586,8 @@ pub fn publish(
 ) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
     let shown = |(instance, object, layer): (Entity, Entity, LooseGroundComponent)| {
         let shown = world.get::<Shown>(instance)?;
-        let ground = match shown.place? {
+        let place = shown.place?;
+        let ground = match place {
             Place::Flat => Shape::Flat { cell: CELL },
             Place::Round { at, radius, cell } => Shape::Round {
                 middle: at.position,
@@ -552,22 +599,23 @@ pub fn publish(
         };
         let recipe = shown.recipe?;
         let look = Look {
-            stuff: match layer.substance {
-                LooseSubstance::Snow => Stuff::Snow,
-                LooseSubstance::Mud => Stuff::Mud,
-                LooseSubstance::Sand => Stuff::Sand,
-            },
+            stuff: layer.substance.stuff(),
             cubes: layer.look == LooseLook::Cubes,
+        };
+        // A box has nothing beyond it.
+        let (weather, cover) = match recipe.bounds {
+            Some(_) => (None, 0),
+            None => {
+                let (weather, cover) = shown.climate(&place, recipe.cover);
+                (weather, sample(&recipe.substance, 0, cover).lies)
+            }
         };
         Some(Arc::new(Layer {
             id: shown.id,
             look,
             ground,
-            // A box has nothing beyond it.
-            cover: match recipe.bounds {
-                Some(_) => 0,
-                None => sample(&recipe.substance, 0, recipe.cover).lies,
-            },
+            cover,
+            weather,
             around: shown.around.clone(),
             space: space_of(world, object),
         }))

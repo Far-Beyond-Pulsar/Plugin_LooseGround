@@ -4,7 +4,7 @@
 //! what its neighbours lead to, in as few bytes as that takes, and of zeros only how many. Level
 //! ground and what lies evenly take next to nothing.
 
-use crate::cell::{Cell, SIDE, Tile};
+use crate::cell::{Cell, SIDE, Since, Tile};
 
 impl Tile {
     pub fn write(&self, out: &mut Vec<u8>) {
@@ -12,6 +12,11 @@ impl Tile {
         write(self.cells.iter().map(|cell| cell.amount.into()), out);
         write(self.cells.iter().map(|cell| cell.firm.into()), out);
         write(self.cells.iter().map(|cell| cell.wet.into()), out);
+        let Since { cover, filled } = self.since;
+        let Cell { amount, firm, wet } = cover;
+        for number in [amount.into(), firm.into(), wet.into(), filled] {
+            write_number(number, out);
+        }
     }
 
     /// Takes one from the front of `from`. `None` when there is none.
@@ -25,9 +30,18 @@ impl Tile {
                 wet: wet[index].try_into().ok()?,
             })
         };
+        let cells = (0..SIDE * SIDE).map(cell).collect::<Option<_>>()?;
+        let mut number = || read_number(from);
+        let cover = Cell {
+            amount: number()?.try_into().ok()?,
+            firm: number()?.try_into().ok()?,
+            wet: number()?.try_into().ok()?,
+        };
+        let filled = number()?;
         Some(Self {
-            cells: (0..SIDE * SIDE).map(cell).collect::<Option<_>>()?,
+            cells,
             ground: ground.into(),
+            since: Since { cover, filled },
         })
     }
 }

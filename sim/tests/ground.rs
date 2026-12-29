@@ -340,7 +340,7 @@ impl Site for Blocks {
         for (index, ground) in ground.iter_mut().enumerate() {
             *ground = around[(index / SIDE + margin) * wide + index % SIDE + margin];
         }
-        let lies = vec![true; around.len()];
+        let lies = vec![self.of.depth(self.cover); around.len()];
         self.of.lie(self.cover, 1, &around, &lies, margin, cells);
         true
     }
@@ -437,7 +437,7 @@ fn it_fills_steps_and_not_storeys() {
             .collect();
         let ground = row.repeat(wide);
         let mut cells = vec![Cell::default(); SIDE * SIDE];
-        let lies = vec![true; ground.len()];
+        let lies = vec![of.depth(cover); ground.len()];
         of.lie(cover, 1, &ground, &lies, margin, &mut cells);
         let top = |x: usize| ground[x + margin] + of.depth(cells[SIDE * 32 + x]);
         (0..SIDE).map(top).collect::<Vec<_>>()
@@ -551,4 +551,134 @@ fn a_tile_is_written_and_read() {
         Tile::read(&mut &[0u8, 0xff, 0xff, 0x7f][..]).is_none(),
         "too many cells"
     );
+}
+
+/// Snow, mud or sand on level ground under a weather.
+struct Under {
+    of: Substance,
+    since: Since,
+}
+
+impl Site for Under {
+    fn lay(&self, _: TileKey, ground: &mut [i32], cells: &mut [Cell]) -> bool {
+        ground.fill(0);
+        cells.fill(self.since.cover);
+        true
+    }
+
+    fn since(&self, _: TileKey, _: i32) -> Since {
+        self.since
+    }
+}
+
+impl Under {
+    /// With `deep` mm of `kind` on the ground.
+    fn new(kind: usize, deep: i32) -> Self {
+        let (_, of, _, firm, wet) = KINDS[kind];
+        let amount = of.amount_for(deep * MM, firm);
+        let cover = Cell { amount, firm, wet };
+        let since = Since { cover, filled: 0 };
+        Self { of, since }
+    }
+
+    fn deep(&mut self, deep: i32) {
+        self.since.cover.amount = self.of.amount_for(deep * MM, self.since.cover.firm);
+    }
+
+    fn turn(&self, field: &mut Field) {
+        let tiles: Vec<_> = field.tiles().map(|(key, _)| key).collect();
+        for tile in tiles {
+            assert!(field.is_behind(tile, self));
+            assert!(field.weather(tile, self));
+            assert!(!field.is_behind(tile, self));
+        }
+        while field.settle(self) {}
+    }
+
+    /// A print in the middle of a tile, and how much lower than all round it is, in mm.
+    fn print(&self) -> (Field, i32) {
+        let mut field = Field::new(self.of);
+        field.press(&boot([0.8, 0.8]), self);
+        while field.settle(self) {}
+        let deep = self.lower(&field);
+        (field, deep)
+    }
+
+    fn lower(&self, field: &Field) -> i32 {
+        (self.of.depth(self.since.cover) - height(field, [32, 32])) / MM
+    }
+}
+
+/// As much snow falls on a print as beside it, so it is as deep as before, until as much blew
+/// into it as fills it: then it is gone, and its tile with it.
+#[test]
+fn snow_falls_on_prints_and_wind_fills_them() {
+    let mut site = Under::new(0, 200);
+    let (mut field, deep) = site.print();
+    assert!(deep > 100, "{deep} mm");
+    site.deep(230);
+    site.turn(&mut field);
+    let after = site.lower(&field);
+    assert!((after - deep).abs() <= 6, "{deep} mm, then {after} mm");
+    site.since.filled += 10 * MM as u32;
+    site.turn(&mut field);
+    let half = site.lower(&field);
+    assert!((half - deep / 2).abs() <= deep / 6, "{half} of {deep} mm");
+    for _ in 0..40 {
+        site.since.filled += 5 * MM as u32;
+        site.turn(&mut field);
+    }
+    assert_eq!(field.tiles().count(), 0, "nothing is left to see");
+}
+
+/// Snow that melted is gone from a print too, and one in snow that is all gone is no more.
+#[test]
+fn prints_melt_with_the_snow() {
+    let mut site = Under::new(0, 200);
+    let (mut field, _) = site.print();
+    site.deep(60);
+    site.turn(&mut field);
+    let depth = |field: &Field, at| height(field, at) / MM;
+    assert!((depth(&field, [2, 2]) - 60).abs() <= 1);
+    assert!(depth(&field, [32, 32]) < 60);
+    site.deep(0);
+    site.turn(&mut field);
+    let left: Vec<_> = field.tiles().map(|(_, tile)| tile.amount()).collect();
+    // What the foot had pushed to its side lay deeper, and lasts longer.
+    let most = (SIDE * SIDE) as u64 * MM as u64 / 10;
+    assert!(left.iter().all(|left| *left < most), "{left:?}");
+}
+
+/// A rut in mud that dries stays as it is, too firm for another; the rain makes it soft again.
+#[test]
+fn ruts_dry_and_get_soft_again() {
+    let mut site = Under::new(1, 120);
+    let (mut field, deep) = site.print();
+    assert!(deep > 10, "{deep} mm");
+    let wet = site.since.cover;
+    (site.since.cover.firm, site.since.cover.wet) = (255, 0);
+    site.turn(&mut field);
+    let dry = site.lower(&field);
+    let kept = height(&field, [32, 32]);
+    field.press(&boot([0.8, 0.8]), &site);
+    assert_eq!(height(&field, [32, 32]), kept, "it holds a foot now");
+    assert!((dry - deep).abs() < deep / 2, "{deep} mm, then {dry} mm");
+    site.since.cover = wet;
+    site.turn(&mut field);
+    field.press(&boot([0.8, 0.8]), &site);
+    let again = height(&field, [32, 32]);
+    assert!(kept - again > 5 * MM, "{kept}, then {again}");
+}
+
+/// A saved tile knows what lay round it.
+#[test]
+fn a_saved_tile_knows_its_weather() {
+    let mut site = Under::new(0, 200);
+    site.since.filled = 123_456;
+    let (field, _) = site.print();
+    for (_, tile) in field.tiles() {
+        let mut bytes = Vec::new();
+        tile.write(&mut bytes);
+        assert_eq!(Tile::read(&mut &bytes[..]).as_ref(), Some(&**tile));
+    }
 }

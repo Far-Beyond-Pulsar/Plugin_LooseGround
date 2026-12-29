@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use loose_ground_sim::{Cell, MM, SIDE, Site, Substance, TileKey};
+use loose_ground_sim::{Cell, MM, SIDE, Since, Site, Substance, TileKey};
 use pulsar_solids::round::RoundArea;
 use pulsar_solids::{ColumnArea, Placement, SolidColumns, SolidSource};
 
 use crate::place::{CELL, Place};
+use crate::weathered::Skies;
 
 /// How high the ground is where there is none: over 4 km down.
 pub(crate) const NOWHERE: i32 = -(1 << 28);
@@ -32,7 +33,9 @@ pub(crate) struct Ground {
     pub own: Option<Arc<dyn SolidSource>>,
     pub others: Vec<Arc<dyn SolidSource>>,
     pub of: Substance,
+    /// What lies on level ground, but for what the weather makes of it.
     pub cover: Cell,
+    pub skies: Option<Arc<Skies>>,
     pub bounds: Option<Bounds>,
 }
 
@@ -102,7 +105,21 @@ impl Ground {
     /// nobody trod. False while some of it is loading.
     pub fn untrodden(&self, square: &Square, ground: &mut [i32], cells: &mut [Cell]) -> bool {
         let wide_cell = 1 << square.level;
-        let margin = self.of.margin(self.cover, wide_cell);
+        // A square is so small that one land is under all of it, but not one height.
+        let skies = self.skies.as_deref().map(|skies| {
+            let middle = square.first.map(|n| {
+                (n as f64 + square.side as f64 * 0.5) * f64::from(wide_cell)
+            });
+            (skies, skies.land(square.face, middle))
+        });
+        let cover_at = |height: f32| match &skies {
+            Some((skies, land)) => skies.cover(land, height),
+            None => self.cover,
+        };
+        // How far to look is asked before anybody knows how high it is there:
+        // as far as for all of it, dry, which stands the least steep.
+        let wet = if skies.is_some() { 0 } else { self.cover.wet };
+        let margin = self.of.margin(Cell { wet, ..self.cover }, wide_cell);
         let wide = square.side + 2 * margin;
         let whole = Square {
             first: square.first.map(|n| n - margin as i64),
@@ -126,14 +143,16 @@ impl Ground {
             let middle = [0, 1]
                 .map(|n| ((whole.first[n] + on[n] as i64) as f64 + 0.5) * f64::from(wide_cell));
             around.push(top.map_or(NOWHERE, |top| (top * 1000.0 * f64::from(MM)).round() as i32));
-            lies.push(top.is_some_and(|top| self.within(square.face, middle, top)));
+            let within = top.filter(|top| self.within(square.face, middle, *top));
+            lies.push(within.map_or(0, |top| self.of.depth(cover_at(top as f32))));
         });
         for (index, ground) in ground.iter_mut().enumerate() {
             let (x, y) = (index % square.side, index / square.side);
             *ground = around[(y + margin) * wide + x + margin];
         }
-        self.of
-            .lie(self.cover, wide_cell, &around, &lies, margin, cells);
+        let middle = around[(wide + 1) * wide / 2];
+        let cover = cover_at(middle as f32 / (1000 * MM) as f32);
+        self.of.lie(cover, wide_cell, &around, &lies, margin, cells);
         known
     }
 }
@@ -148,5 +167,12 @@ impl Site for Ground {
             side: SIDE,
         };
         self.untrodden(&square, ground, cells)
+    }
+
+    fn since(&self, tile: TileKey, height: i32) -> Since {
+        let skies = self.skies.as_deref();
+        skies.map_or(Since { cover: self.cover, filled: 0 }, |skies| {
+            skies.since(tile, height)
+        })
     }
 }

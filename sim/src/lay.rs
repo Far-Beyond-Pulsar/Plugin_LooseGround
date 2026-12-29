@@ -31,14 +31,15 @@ impl Substance {
 
     /// Lays `cover` on a tile: more of it in hollows, less on bumps, and less of it toward an edge and on ground too steep for it, so
     /// that it rests as it lies. `ground` is the solid ground of the tile and of `margin` cells
-    /// around it, row by row, and `lies` where on it anything may lie. From afar one cell may
-    /// stand for `wide` x `wide` of them ([`Self::margin`]). As many as `cells` has: a square.
+    /// around it, row by row, and `lies` how deep it lies on level ground at each: 0 where none
+    /// may lie. Of `cover` only how firm and how wet it is counts. From afar one cell may stand for `wide` x `wide` of
+    /// them ([`Self::margin`]). As many as `cells` has: a square.
     pub fn lie(
         &self,
         cover: Cell,
         wide: i32,
         ground: &[i32],
-        lies: &[bool],
+        lies: &[i32],
         margin: usize,
         cells: &mut [Cell],
     ) {
@@ -48,16 +49,13 @@ impl Substance {
         let wide = side + 2 * margin;
         assert_eq!(ground.len(), wide * wide, "the tile and its margin");
         assert_eq!(lies.len(), ground.len(), "as many as there are cells");
-        let deep = self.depth(cover);
+        let deep = lies.iter().copied().max().unwrap_or(0);
         let level = evened(ground, wide, fills as usize, deep);
         let mut top: Vec<i32> = ground
             .iter()
             .zip(lies)
             .zip(level)
-            .map(|((ground, lies), level)| {
-                let most = if *lies { most(deep) } else { 0 };
-                (level + deep).clamp(*ground, ground + most)
-            })
+            .map(|((ground, lies), level)| (level + lies).clamp(*ground, ground + most(*lies)))
             .collect();
         // No top is more than `slope` over the one beside it, but for bare ground: the highest
         // such tops there are. Swept both ways until nothing changes; a few times is enough.
@@ -92,13 +90,10 @@ impl Substance {
                 break;
             }
         }
-        let amount = self.amount_for(most(deep), cover.firm);
         for (index, cell) in cells.iter_mut().enumerate() {
             let at = (index / side + margin) * wide + index % side + margin;
             *cell = Cell {
-                amount: self
-                    .amount_for(top[at] - ground[at], cover.firm)
-                    .min(amount),
+                amount: self.amount_for(top[at] - ground[at], cover.firm),
                 ..cover
             };
         }

@@ -7,15 +7,19 @@
 //! looks from ([`Around::look`]) and takes what there is ([`Around::patches`]);
 //! the layer lays what is missing beside the frame.
 
+pub mod weather;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::DVec3;
+#[cfg(feature = "frame")]
 use helio_core::PayloadContract;
 use parking_lot::Mutex;
 
 /// The scene's layers of loose ground.
+#[cfg(feature = "frame")]
 pub const LOOSE_LAYERS: PayloadContract<Vec<Arc<Layer>>> =
     PayloadContract::new("loose_ground_layers");
 
@@ -38,8 +42,10 @@ pub struct Layer {
     pub look: Look,
     pub ground: Ground,
     /// What lies where nobody trod and nothing is steep: as a [`Sample`]'s
-    /// `lies`.
+    /// `lies`. Under a [`weather`](Self::weather) that is so around who looks.
     pub cover: u32,
+    /// The weather that says what lies further away.
+    pub weather: Option<weather::Climate>,
     pub around: Arc<Around>,
     /// The authored space it is in.
     pub space: u32,

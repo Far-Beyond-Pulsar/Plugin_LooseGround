@@ -48,6 +48,16 @@ pub struct TileKey {
     pub at: [i32; 2],
 }
 
+/// What the weather had done to a tile when it was last looked after.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Since {
+    /// What lay on level ground there where nobody trod.
+    pub cover: Cell,
+    /// How much had fallen or blown into marks by then, 1/64 mm. It only grows, until its count
+    /// begins again.
+    pub filled: u32,
+}
+
 /// 1.6 x 1.6 m of loose ground that something disturbed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tile {
@@ -55,6 +65,7 @@ pub struct Tile {
     pub cells: Box<[Cell]>,
     /// How high the solid ground under each is.
     pub ground: Box<[i32]>,
+    pub since: Since,
 }
 
 impl Tile {
@@ -62,7 +73,13 @@ impl Tile {
         Self {
             cells: vec![Cell::default(); SIDE * SIDE].into(),
             ground: vec![0; SIDE * SIDE].into(),
+            since: Since::default(),
         }
+    }
+
+    /// How high the ground in its middle is.
+    pub(crate) fn middle(&self) -> i32 {
+        self.ground[(SIDE + 1) * SIDE / 2]
     }
 
     /// All that lies on it.

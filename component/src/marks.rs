@@ -28,6 +28,7 @@ use crate::kept::{self, Kept, Stamp};
 use crate::place::{CELL, Place, tile_of};
 use crate::settings;
 use crate::site::{Bounds, Ground};
+use crate::weathered::{self, Skies, Weathering};
 
 /// How often a second what stands too steep slides a little further.
 const SLIDES: f32 = 240.0;
@@ -35,6 +36,10 @@ const SLIDES: f32 = 240.0;
 /// again.
 const SLIDES_AT_ONCE: u32 = 16;
 const READ_AT_ONCE: usize = 32;
+/// Tiles along a square that somebody is in, 16 m, and how many squares around it the weather
+/// gets to marks.
+const LOOKS: i32 = 10;
+const NEAR: u32 = 6;
 /// Treads that wait for a run. More than that at once lose the oldest.
 const WAITING: usize = 8192;
 /// How far from the ground under it, in metres, something still stands on it.
@@ -64,6 +69,7 @@ pub(crate) struct Recipe {
     pub kind: LooseSubstance,
     pub substance: loose_ground_sim::Substance,
     pub cover: Cell,
+    pub weathers: bool,
     pub bounds: Option<Bounds>,
 }
 
@@ -80,6 +86,7 @@ impl Recipe {
             kind: layer.substance,
             substance: layer.substance.numbers(),
             cover: layer.cover(),
+            weathers: layer.follows_weather,
             bounds,
         }
     }
@@ -90,6 +97,7 @@ impl Recipe {
         place: Place,
         own: Option<u64>,
         sources: &[(&'static str, PlacedSource)],
+        skies: Option<Arc<Skies>>,
     ) -> Ground {
         let (mine, others): (Vec<_>, Vec<_>) = sources
             .iter()
@@ -102,6 +110,7 @@ impl Recipe {
             others: only(others).collect(),
             of: self.substance,
             cover: self.cover,
+            skies,
             bounds: self.bounds,
         }
     }
@@ -127,6 +136,11 @@ pub struct Marks {
     owed: f32,
     read: Changes,
     dug: Vec<Region>,
+    /// What the weather did by the last run, and where somebody was then.
+    skies: Option<Arc<Skies>>,
+    looked: BTreeSet<TileKey>,
+    /// Somebody may see marks that the weather did not get to yet.
+    behind: bool,
     work: Option<Work>,
     /// The run that is going on puts its work back here.
     back: Option<Arc<Mutex<Option<Done>>>>,
@@ -146,6 +160,8 @@ struct Done {
     work: Work,
     /// The tiles that are other than before, or gone.
     tiles: Vec<(TileKey, Option<Arc<Tile>>)>,
+    /// The weather has more to do.
+    behind: bool,
 }
 
 /// The loose ground at a place.
@@ -301,6 +317,7 @@ impl Marks {
     pub fn rests(&self) -> bool {
         self.waiting.is_empty()
             && self.dug.is_empty()
+            && !self.behind
             && self.back.is_none()
             && self.work.as_ref().is_none_or(Work::rests)
     }
@@ -313,6 +330,7 @@ impl Marks {
         self.back = None;
         self.work = Some(done.work);
         let mut tiles = self.tiles.write();
+        self.behind |= done.behind;
         for (key, tile) in done.tiles {
             match tile {
                 Some(tile) => _ = tiles.insert(key, tile),
@@ -331,8 +349,28 @@ impl Marks {
         self.back = None;
         self.read = Changes::default();
         self.dug.clear();
+        self.behind = true;
         self.recipe = Some(recipe);
         self.place = Some(place);
+    }
+
+    /// Sees whether the weather or who looks is other than before.
+    fn look(&mut self, place: &Place, skies: Option<Arc<Skies>>, looks: &[DVec3]) {
+        let looked = looks.iter().map(|at| {
+            let spot = place.spot(*at);
+            let side = i64::from(LOOKS) * SIDE as i64 * PLACE;
+            TileKey {
+                face: spot.face,
+                at: spot.place.map(|p| p.div_euclid(side) as i32),
+            }
+        });
+        let looked: BTreeSet<TileKey> = looked.collect();
+        let same = match (&self.skies, &skies) {
+            (Some(own), Some(new)) => Arc::ptr_eq(own, new),
+            (own, new) => own.is_none() && new.is_none(),
+        };
+        self.behind |= !same || !looked.is_subset(&self.looked);
+        (self.skies, self.looked) = (skies, looked);
     }
 
     /// A frame: takes the last run's work, and starts the next if there is
@@ -344,6 +382,7 @@ impl Marks {
         place: Place,
         own: Option<u64>,
         sources: &[(&'static str, PlacedSource)],
+        (skies, looks): (Option<Arc<Skies>>, &[DVec3]),
         delta_seconds: f32,
     ) {
         let same = self.recipe == Some(recipe);
@@ -354,6 +393,7 @@ impl Marks {
         self.place = Some(place);
         self.take();
         self.waiting.extend(trod);
+        self.look(&place, skies, looks);
         let over = self.waiting.len().saturating_sub(WAITING);
         self.waiting.drain(..over);
         self.owed = (self.owed + delta_seconds.max(0.0) * SLIDES).min(SLIDES_AT_ONCE as f32);
@@ -365,15 +405,18 @@ impl Marks {
         if untrodden {
             // Nobody trod anywhere: the ground is read when somebody does.
             self.dug.clear();
+            self.behind = false;
         }
         if self.rests() {
             return;
         }
         let work = self.work.take();
         let work = work.unwrap_or_else(|| Work::new(Field::new(recipe.substance)));
-        let ground = recipe.ground(place, own, sources);
+        let ground = recipe.ground(place, own, sources, self.skies.clone());
         let run = Run {
             ground,
+            looked: self.looked.iter().copied().collect(),
+            weathers: std::mem::take(&mut self.behind),
             treads: std::mem::take(&mut self.waiting),
             dug: std::mem::take(&mut self.dug),
             slides: self.owed as u32,
@@ -466,6 +509,9 @@ struct Run {
     ground: Ground,
     treads: Vec<Tread>,
     dug: Vec<Region>,
+    /// Where somebody is ([`LOOKS`]), if the weather has anything to do there.
+    looked: Vec<TileKey>,
+    weathers: bool,
     slides: u32,
     most: usize,
 }
@@ -475,6 +521,7 @@ impl Run {
         profiling::profile_scope!("LooseGround::Run");
         work.run += 1;
         self.read_again(&mut work);
+        let behind = self.weathers && self.weather(&mut work);
         for tread in &self.treads {
             self.press(&mut work.field, tread);
         }
@@ -499,7 +546,32 @@ impl Run {
             (key, tile)
         });
         let tiles = tiles.collect();
-        Done { work, tiles }
+        Done {
+            work,
+            tiles,
+            behind,
+        }
+    }
+
+    /// Gives marks near who looks what the weather did since. The others wait until somebody
+    /// comes. True if there are more of them than one run does.
+    fn weather(&self, work: &mut Work) -> bool {
+        let near = |tile: TileKey| {
+            self.looked.iter().any(|look| {
+                let off = |n: usize| tile.at[n].div_euclid(LOOKS).abs_diff(look.at[n]);
+                look.face == tile.face && off(0) <= NEAR && off(1) <= NEAR
+            })
+        };
+        let field = &work.field;
+        let behind = field.tiles().map(|(tile, _)| tile);
+        let behind = behind.filter(|tile| near(*tile) && field.is_behind(*tile, &self.ground));
+        let some: Vec<_> = behind.take(READ_AT_ONCE + 1).collect();
+        let mut known = false;
+        for tile in some.iter().take(READ_AT_ONCE) {
+            known |= work.field.weather(*tile, &self.ground);
+        }
+        // Where nothing is known yet, it waits for the next weather.
+        known && some.len() > READ_AT_ONCE
     }
 
     /// Lets go of the marks that are oldest, over the most there may be.
@@ -632,6 +704,7 @@ pub fn update(ctx: &mut SystemContext<'_>) {
         .collect();
     for instance in gone {
         world.remove::<Marks>(instance);
+        world.remove::<Weathering>(instance);
     }
     if layers.is_empty() {
         return;
@@ -659,9 +732,24 @@ pub fn update(ctx: &mut SystemContext<'_>) {
         if let Some(treads) = pulsar_treads::of(world) {
             treads.read(&mut { seen }, |tread| trod.push(*tread));
         }
+        let mut looks: Vec<DVec3> = trod.iter().map(|tread| tread.at).collect();
+        #[cfg(feature = "gpu")]
+        if let Some(shown) = world.get::<crate::shown::Shown>(instance) {
+            looks.extend(shown.eyes());
+        }
+        let seconds = ctx.delta_seconds;
+        let skies = weathered::skies(world, instance, &recipe, &place, &looks, seconds);
         if let Some(mut marks) = world.get_mut::<Marks>(instance) {
             marks.seen = end;
-            marks.step(trod, recipe, place, own, &sources, ctx.delta_seconds);
+            marks.step(
+                trod,
+                recipe,
+                place,
+                own,
+                &sources,
+                (skies, &looks),
+                seconds,
+            );
         }
     }
 }

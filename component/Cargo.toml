@@ -8,14 +8,17 @@ description = "Loose ground (pulsar.loose_ground): the component, and the marks 
 [features]
 default = ["gpu"]
 # What a renderer is told. A dedicated server builds the marks without it.
-gpu = ["dep:helio-loose-ground-api"]
+gpu = ["helio-loose-ground-api/frame"]
 
 [dependencies]
 loose_ground_sim = { workspace = true }
-helio-loose-ground-api = { workspace = true, optional = true }
+# What the weather leaves of a layer, and what a renderer is told of it.
+helio-loose-ground-api = { workspace = true }
 # What presses on the ground, and where the ground is.
 pulsar_treads = { workspace = true }
 pulsar_solids = { workspace = true }
+# The weather over it.
+pulsar_air = { workspace = true }
 engine_class_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }

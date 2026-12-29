@@ -2,6 +2,7 @@
 //!use loose_ground_place
 //!use loose_ground_look
 //!use loose_ground_table
+//!use loose_ground_weather
 //! What lies on everything that is open to the sky, by colour: the ground too
 //! far away for the near surface, roofs, rocks, trees and grass. A pixel that
 //! lies lower than what is solid over it is sheltered and stays as it is.
@@ -16,6 +17,7 @@
 @group(0) @binding(5) var normal_tex: texture_2d<f32>;
 @group(0) @binding(6) var extra_tex: texture_2d<f32>;
 @group(0) @binding(7) var velocity_tex: texture_2d<f32>;
+@group(0) @binding(8) var<storage, read> loose_lands: array<vec4<f32>>;
 
 const SAMPLES: i32 = 67;
 /// `SURFACE_FLAG_TWO_SIDED` of the frame's surface: leaves and grass.
@@ -51,7 +53,8 @@ fn fs_main(@builtin(position) clip: vec4<f32>) -> Covered {
     let cell = f.cell + vec2<i32>(whole);
     let away = distance(world, loose_layer.eye.xyz);
 
-    var lies = loose_layer.cover;
+    let untrodden = loose_untrodden(spot, cell, on - whole, away);
+    var lies = untrodden;
     var open = 1.0;
     for (var level = 0u; level < loose_layer.levels; level++) {
         let on = cell >> vec2<u32>(level);
@@ -65,10 +68,10 @@ fn fs_main(@builtin(position) clip: vec4<f32>) -> Covered {
         let about = 0.12 + 0.006 * away + 0.012 * f32(1u << level);
         open = smoothstep(-2.0 * about, -about, spot.over - ground);
         // On what stands over the ground lies as much as anywhere.
-        if spot.over - ground > 0.3 + about { lies = max(lies, loose_layer.cover); }
+        if spot.over - ground > 0.3 + about { lies = select(lies, untrodden, (untrodden & 0xffffu) > (lies & 0xffffu)); }
         break;
     }
-    if lies == 0u || open <= 0.0 { discard; }
+    if (lies & 0xffffu) == 0u || open <= 0.0 { discard; }
     let what = loose_lies(lies);
     let normal = normalize(textureLoad(normal_tex, pixel, 0).xyz);
     let wide = max(away * 2.0 / (cameras[0].proj[1].y * loose_layer.screen.y) / 0.025, 1e-3);

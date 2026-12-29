@@ -39,7 +39,11 @@ pub(crate) const SURFACE_SNIPPETS: [ShaderSnippet; 6] = [
     LOOK,
     PATCHES,
 ];
-pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 3] = [PLACE, LOOK, TABLE];
+pub(crate) const WEATHER: ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use loose_ground_weather",
+    "../shaders/loose_ground_weather.wgsl"
+);
+pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 4] = [PLACE, LOOK, TABLE, WEATHER];
 
 /// Squares along a quarter of a patch, which one draw is.
 const HALF: u16 = QUADS as u16 / 2;
@@ -383,6 +387,7 @@ impl CoverPrograms {
             },
             count: None,
         }));
+        entries.push(buffer_entry(8, fragment, READ));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("loose ground cover"),
             entries: &entries,
@@ -527,11 +532,12 @@ impl RenderPass for CoverPass {
         for (id, layer) in &frame.layers {
             let buffers = [camera, &layer.uniform, &layer.table, &layer.samples];
             let buffers = buffers.map(|buffer| buffer.as_entire_binding());
+            let lands = layer.lands.as_entire_binding();
             let views = reads
                 .each_ref()
                 .map(|view| wgpu::BindingResource::TextureView(view));
             let entries: Vec<_> = (0..)
-                .zip(buffers.into_iter().chain(views))
+                .zip(buffers.into_iter().chain(views).chain([lands]))
                 .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
                 .collect();
             let group = self.groups.entry(*id).or_default().get(
