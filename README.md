@@ -80,6 +80,13 @@ wall and snow lights what stands in it. A ray passes over a patch that it stays 
 to cell through the others, for 32 cells of each size at most. It meets what is drawn: the tests send a ray through
 every pixel of a patch, and cubes are where they are drawn to a thousandth of a millimetre, the smooth surface to 4 mm.
 
+Where the frame has a wind of more than 6 m/s, dry sand and dry, loose snow fly along over the ground
+(`loose_ground_flies.wgsl`): soft streaks of 3 m and of 9 m in the field the gusts are, so they go with them and are
+thick where a gust is. They colour the surface and the cover, nothing is simulated.
+
+At most twice as much as the layer is deep stays in a hollow (`sim/src/lay.rs`), which is what a valley line between
+blocks takes to be filled without dents.
+
 The shaders take their look and their shape from the same places (`loose_ground_look.wgsl`,
 `loose_ground_patches.wgsl`) and know places from the eye alone (`loose_ground_place.wgsl`), so a footprint on a planet
 of the Earth's size is where it should be to a hundredth of a millimetre.

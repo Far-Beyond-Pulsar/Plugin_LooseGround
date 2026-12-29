@@ -35,7 +35,7 @@ On a planet the tiles lie on the six faces of `pulsar_solids::round`, in the pla
 1. **Weight.** A foot or a wheel presses its shape down until the stuff under it is firm enough for the load. Part becomes firmer (snow), part goes to the rim (mud), the rest follows sideways motion (a rut is dug by a spinning wheel).
 2. **Gravity.** Steeper than its own angle, stuff slides to the lower neighbour. Only tiles that changed are looked at, until they rest.
 3. **Weather.** Falling snow, melting, rain that wets, sun and wind that dry. Applied as a change of the function; a tile catches up when it is next looked at.
-4. **Wind.** Over a speed of its own, loose dry stuff leaves windward cells and drops in shelter. Small ripples are drawn, not simulated. Dunes run on a coarse grid (1 to 4 m) in slow steps, and on a voxel planet they are a part of the ground's own height (row 10, a change to the voxel plugin's generator).
+4. **Wind.** Over a speed of its own, loose dry stuff leaves windward cells and drops in shelter. What flies along is drawn as streaks in the frame's gusts (as built), small ripples are drawn, not simulated. Dunes run on a coarse grid (1 to 4 m) in slow steps, and on a voxel planet they are a part of the ground's own height (row 10, a change to the voxel plugin's generator).
 5. **Water.** It crosses through `pulsar_liquids` only, as an exact amount moved from one account to the other.
 
 ## Who treads on it
