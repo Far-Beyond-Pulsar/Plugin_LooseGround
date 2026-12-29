@@ -8,7 +8,7 @@ use crate::frame::SharedFrame;
 use crate::pass::{CoverPorts, SurfacePorts};
 use crate::{CoverPass, Reach, SurfacePass};
 
-/// Draws the layers a scene publishes (`helio_loose_ground_api::LAYERS`).
+/// Draws the layers a scene publishes (`helio_loose_ground_api::LOOSE_LAYERS`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LooseGroundFeature {
     pub reach: Reach,

@@ -21,7 +21,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     p.add(ScenePayloadRegistration {
         origin: p.origin(),
-        key: helio_loose_ground_api::LAYERS.key(),
+        key: helio_loose_ground_api::LOOSE_LAYERS.key(),
         publish: shown::publish,
         settling: shown::settling,
     });

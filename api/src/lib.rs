@@ -1,6 +1,6 @@
 //! What a scene's loose ground looks like, for whatever draws it.
 //!
-//! The scene publishes its layers under [`LAYERS`]. A layer is all over a
+//! The scene publishes its layers under [`LOOSE_LAYERS`]. A layer is all over a
 //! planet or a level, so only what lies around whoever looks is told: patches
 //! of [`QUADS`] x [`QUADS`] samples, in levels whose samples are twice as far
 //! apart each ([`Patch`]), as in a geometry clipmap. A renderer says where it
@@ -16,7 +16,8 @@ use helio_core::PayloadContract;
 use parking_lot::Mutex;
 
 /// The scene's layers of loose ground.
-pub const LAYERS: PayloadContract<Vec<Arc<Layer>>> = PayloadContract::new("loose_ground_layers");
+pub const LOOSE_LAYERS: PayloadContract<Vec<Arc<Layer>>> =
+    PayloadContract::new("loose_ground_layers");
 
 /// Squares along a patch, between its samples.
 pub const QUADS: usize = 64;

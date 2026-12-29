@@ -12,7 +12,17 @@ category = "Environment"
 world_registered = true
 own_gpu_columns = false
 owner = "loose_ground_component::component"
-disposition = "gameplay, with no GPU row of its own: what lies around the eye goes to the renderer as a payload (helio_loose_ground_api::LAYERS). Its system presses what trod on the ground (pulsar_treads) into its Marks, beside the game, over whatever is solid (pulsar_solids)"
+disposition = "gameplay, with no GPU row of its own: what lies around the eye goes to the renderer as a payload (helio_loose_ground_api::LOOSE_LAYERS). Its system presses what trod on the ground (pulsar_treads) into its Marks, beside the game, over whatever is solid (pulsar_solids)"
 target_contract = "plugins/vendor/loose_ground/DESIGN.md"
 test = "plugins/vendor/loose_ground/tests/marks.rs"
+status = "verified"
+
+[[pass]]
+crate = "helio-pass-loose-ground"
+in_default_graph = false
+reads = []
+owner = "helio-pass-loose-ground"
+disposition = "keep: draws the layers the scene publishes (helio_loose_ground_api::LOOSE_LAYERS) near the eye, colours what is open to the sky further away, and answers the frame's rays"
+target_contract = "plugins/vendor/loose_ground/README.md (How it is drawn)"
+test = "plugins/vendor/loose_ground/feature/src/tests.rs"
 status = "verified"

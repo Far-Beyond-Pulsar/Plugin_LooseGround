@@ -533,7 +533,7 @@ pub fn settling(world: &World) -> bool {
 }
 
 /// The layers, for the pass that draws them
-/// ([`helio_loose_ground_api::LAYERS`]).
+/// ([`helio_loose_ground_api::LOOSE_LAYERS`]).
 pub fn publish(
     world: &World,
     _problems: &mut Vec<String>,

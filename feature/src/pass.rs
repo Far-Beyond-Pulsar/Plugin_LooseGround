@@ -11,7 +11,7 @@ use helio_core::{
     PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult, ViewDescription,
 };
 use helio_frame_api::gbuffer::{self, GBufferTargets};
-use helio_loose_ground_api::{Layer, LAYERS, QUADS};
+use helio_loose_ground_api::{Layer, LOOSE_LAYERS, QUADS};
 
 use crate::frame::{Reach, SharedFrame};
 
@@ -93,7 +93,7 @@ impl Ports for SurfacePorts {
         Self {
             targets: GBufferTargets::declare(io),
             depth: io.draw("depth", gbuffer::DEPTH),
-            layers: io.payload(LAYERS),
+            layers: io.payload(LOOSE_LAYERS),
         }
     }
 }
