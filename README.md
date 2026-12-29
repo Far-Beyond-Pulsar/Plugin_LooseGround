@@ -81,7 +81,7 @@ machine and wherever the eye is, and none is on ground steeper than about 18 deg
 what moves gets no puddle either.
 
 Not there yet: light that bounces and mirrors see surfaces as dry, decals lie dry over a wet wall, and on a graphics
-card that cannot trace rays nothing says where a roof is, so all gets wet.
+card that cannot trace rays only voxel terrain says where a roof is, so the floor under a roof of meshes gets wet.
 
 ## The crates
 
