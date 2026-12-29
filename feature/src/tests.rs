@@ -1,0 +1,622 @@
+use helio_core::shader::ShaderSnippet;
+use helio_frame_api::rays::stream::RayClass;
+
+/// The shaders, put together as the passes do.
+#[test]
+fn the_shaders_validate() {
+    let sources: [(&str, &str, &[ShaderSnippet]); 3] = [
+        (
+            "surface",
+            include_str!("../shaders/loose_ground_surface.wgsl"),
+            &crate::pass::SURFACE_SNIPPETS,
+        ),
+        (
+            "cover",
+            include_str!("../shaders/loose_ground_cover.wgsl"),
+            &crate::pass::COVER_SNIPPETS,
+        ),
+        (
+            "rays",
+            include_str!("../shaders/loose_ground_rays.wgsl"),
+            &crate::rays::SNIPPETS,
+        ),
+    ];
+    for (name, source, snippets) in sources {
+        let whole = helio_core::shader::resolve_with(source, snippets);
+        let module = naga::front::wgsl::parse_str(&whole)
+            .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(&whole)));
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        if let Err(error) = validator.validate(&module) {
+            panic!("{name}: {}", error.emit_to_string(&whole));
+        }
+    }
+}
+
+/// A device, or none where the machine has no adapter.
+fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("skipping: no GPU adapter available");
+        return None;
+    };
+    let device = wgpu::DeviceDescriptor {
+        required_limits: adapter.limits(),
+        ..Default::default()
+    };
+    Some(pollster::block_on(adapter.request_device(&device)).unwrap())
+}
+
+/// The passes' pipelines are made as they are.
+#[test]
+fn the_pipelines_are_valid() {
+    let Some((device, _)) = gpu() else { return };
+    let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    crate::pass::SurfacePrograms::build(&device, helio_core::ViewDescription::default());
+    crate::pass::CoverPrograms::build(&device);
+    for class in [RayClass::Nearest, RayClass::Occlusion] {
+        crate::rays::Program::build(&device, class);
+    }
+    let error = pollster::block_on(errors.pop());
+    assert!(error.is_none(), "{error:?}");
+}
+
+/// Places near the eye from the shaders' 32 bits, against 64: on flat ground
+/// far from the origin and round a planet of the Earth's size, in the middle
+/// of a face, near its corner and over its edge.
+#[test]
+fn a_cell_is_where_the_ground_has_it() {
+    use glam::{DQuat, DVec3, IVec4, Vec3, Vec4};
+    use helio_loose_ground_api::{Around, Ground, Layer, Look, Stuff};
+    use wgpu::util::DeviceExt;
+
+    let Some((device, queue)) = gpu() else { return };
+    const RADIUS: f64 = 6_371_000.0;
+    let (cell, turn) = (
+        0.025,
+        DQuat::from_euler(glam::EulerRot::XYZ, 0.7, -1.9, 0.4),
+    );
+    let middle = DVec3::new(3.0e6, -9.0e6, 1.2e7);
+    let faces = [
+        [DVec3::X, DVec3::NEG_Z, DVec3::Y],
+        [DVec3::NEG_X, DVec3::Z, DVec3::Y],
+        [DVec3::Y, DVec3::X, DVec3::NEG_Z],
+        [DVec3::NEG_Y, DVec3::X, DVec3::Z],
+        [DVec3::Z, DVec3::X, DVec3::Y],
+        [DVec3::NEG_Z, DVec3::NEG_X, DVec3::Y],
+    ]
+    .map(|sides| sides.map(|side| turn * side));
+    let round = Ground::Round {
+        middle,
+        faces,
+        radius: RADIUS,
+        cell: cell / RADIUS,
+    };
+    let grounds = [
+        (Ground::Flat { cell }, [0, 0]),
+        (round, [40_000, -90_000]),
+        (round, [199_000_000, 187_000_000]),
+        (round, [200_141_000, -60_000_000]),
+    ];
+    // Where the ground has a cell's corner, `over` its 0.
+    let truth = |ground: &Ground, face: usize, at: [i32; 2], over: f64| match ground {
+        Ground::Flat { cell } => DVec3::new(f64::from(at[0]) * cell, over, f64::from(at[1]) * cell),
+        Ground::Round {
+            middle,
+            faces,
+            radius,
+            cell,
+        } => {
+            let [up, a, b] = faces[face];
+            let [x, y] = at.map(|n| (f64::from(n) * cell).tan());
+            *middle + (up + a * x + b * y).normalize() * (radius + over)
+        }
+    };
+    let source = "//!use helio_prelude
+//!use loose_ground_place
+@group(0) @binding(0) var<uniform> loose_layer: LooseLayer;
+@group(0) @binding(1) var<storage, read_write> cells: array<vec4<i32>>;
+@group(0) @binding(2) var<storage, read_write> places: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = cells[id.x];
+    let f = loose_layer.faces[c.w];
+    let there = loose_place(f, vec2<f32>(c.xy - f.cell) - f.part, loose_over_eye(c.z));
+    let spot = loose_spot(there.at);
+    places[id.x * 3u] = vec4<f32>(there.at, spot.over - loose_over_eye(c.z));
+    places[id.x * 3u + 1u] = vec4<f32>(there.along_a, f32(spot.face));
+    let g = loose_layer.faces[spot.face];
+    places[id.x * 3u + 2u] = vec4<f32>(vec2<f32>(g.cell - c.xy) + g.part + spot.cells, dot(there.up, spot.up), 0.0);
+}";
+    let module = helio_core::shader::module_with(
+        &device,
+        "loose ground place test",
+        source,
+        &[crate::pass::PLACE],
+    );
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    for (ground, first) in grounds {
+        let eye_over = 212.37;
+        let first = if first == [0, 0] {
+            [900_000_000 / 25, -500_000]
+        } else {
+            first
+        };
+        let eye = truth(&ground, 0, first, eye_over) + DVec3::splat(0.0113);
+        let near = Vec3::new(13.5, -7.25, 21.0);
+        let layer = Layer {
+            id: 1,
+            look: Look {
+                stuff: Stuff::Snow,
+                cubes: false,
+            },
+            ground,
+            cover: 0,
+            around: std::sync::Arc::new(Around::default()),
+            space: 0,
+        };
+        let row = crate::frame::GpuLayer::of(&layer, eye, near, crate::Reach::default(), [64, 64]);
+        let row = row.expect("the eye is near");
+        // Up to 750 m away, and under the eye's feet.
+        let mut cells = Vec::new();
+        for (x, y) in [
+            (0, 0),
+            (3, -7),
+            (90, 41),
+            (-800, 1200),
+            (30_000, -2_000),
+            (-9_000, 25_000),
+        ] {
+            for top in [0, 210 * 64_000, 212 * 64_000 + 777] {
+                cells.push(IVec4::new(first[0] + x, first[1] + y, top, 0));
+            }
+        }
+        let buffer = |contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents,
+                usage,
+            })
+        };
+        let uniform = buffer(bytemuck::bytes_of(&row), wgpu::BufferUsages::UNIFORM);
+        let input = buffer(bytemuck::cast_slice(&cells), wgpu::BufferUsages::STORAGE);
+        let size = cells.len() as u64 * 48;
+        let make = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let output = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = make(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+        let entries = [&uniform, &input, &output].map(|buffer| buffer.as_entire_binding());
+        let mut binding = 0;
+        let entries = entries.map(|resource| {
+            binding += 1;
+            wgpu::BindGroupEntry {
+                binding: binding - 1,
+                resource,
+            }
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(cells.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
+        queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = read.slice(..).get_mapped_range().unwrap();
+        let places: &[[Vec4; 3]] = bytemuck::cast_slice(&data);
+        for (c, [at, along, back]) in cells.iter().zip(places) {
+            let there = |x: i32| truth(&ground, 0, [c.x + x, c.y], f64::from(c.z) / 64_000.0);
+            let far = there(0).distance(eye);
+            // A millimetre near by; further away less than a thousandth of a
+            // pixel, which is a thousandth of the distance.
+            let may = 1e-3_f64.max(far * 1e-6);
+            let off = (at.truncate().as_dvec3() - near.as_dvec3()).distance(there(0) - eye);
+            assert!(off < may, "{first:?} {c}: {off} m of {far} m");
+            let step = along.truncate().as_dvec3().distance(there(1) - there(0));
+            assert!(step < 1e-4, "{first:?} {c}: a cell is {step} m off");
+            assert!(
+                f64::from(at.w.abs()) < may,
+                "{first:?} {c}: {} m high",
+                at.w
+            );
+            assert!(back.z > 0.999_999, "{first:?} {c}: up is {}", back.z);
+            // Over a face's edge a place is on the next one.
+            if along.w == 0.0 {
+                let cells = f64::from(back.x.abs().max(back.y.abs())) * cell;
+                assert!(cells < 2.0 * may, "{first:?} {c}: {cells} m along");
+            }
+        }
+    }
+}
+
+/// A patch of snow, 20 cm on a slope of steps, with a hole trodden in it.
+fn trodden(cubes: bool) -> std::sync::Arc<helio_loose_ground_api::Layer> {
+    use helio_loose_ground_api::*;
+    use std::sync::Arc;
+
+    let side = SAMPLES as i32;
+    let samples = (0..side * side).map(|index| {
+        let (x, y) = (index % side - 1, index / side - 1);
+        let ground = -(x + y).div_euclid(5) * 1600;
+        let trodden = (28..36).contains(&x) && (22..42).contains(&y);
+        let deep = if trodden { 0.06 } else { 0.2 };
+        let deep = (deep / UNIT) as i32;
+        Sample {
+            top: ground + deep,
+            lies: Sample::lies(deep, 0, 0),
+        }
+    });
+    let key = PatchKey {
+        level: 0,
+        face: 0,
+        at: [0, 0],
+    };
+    let layer = Layer {
+        id: 1,
+        look: Look {
+            stuff: Stuff::Snow,
+            cubes,
+        },
+        ground: Ground::Flat { cell: 0.025 },
+        cover: Sample::lies((0.2 / UNIT) as i32, 0, 0),
+        around: Arc::new(Around::default()),
+        space: 0,
+    };
+    let layer = Arc::new(layer);
+    let patches = [(key, Arc::new(samples.collect::<Patch>()))];
+    layer.around.show(patches.into_iter().collect());
+    layer
+}
+
+/// One patch from right above and from below its slope, in both looks: nothing of it is
+/// missing, and what is seen of it is as high as it says.
+#[test]
+fn a_patch_has_no_holes() {
+    use glam::{DVec3, Vec3};
+    use wgpu::util::DeviceExt;
+
+    let Some((device, queue)) = gpu() else { return };
+    const SIZE: u32 = 256;
+    let programs = crate::pass::SurfacePrograms::build(&device, Default::default());
+    for cubes in [false, true] {
+        let layer = trodden(cubes);
+        for eye in [Vec3::new(0.8, 2.6, 0.81), Vec3::new(0.9, 1.0, 1.35)] {
+            let up = Vec3::new(0.0, 0.3, -1.0);
+            let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.8, -0.1, 0.8), up);
+            let proj = helio_core::depth::perspective(0.5, 1.0, 0.05);
+            let camera = helio_core::GpuCameraUniforms::new(
+                view,
+                proj,
+                eye,
+                0.05,
+                1e4,
+                0,
+                [0.0; 2],
+                proj * view,
+            );
+            let mut frame = crate::frame::Frame::default();
+            let to = (&device, &queue);
+            let reach = crate::Reach::default();
+            frame.update(
+                to,
+                std::slice::from_ref(&layer),
+                &camera,
+                DVec3::ZERO,
+                [SIZE; 2],
+                reach,
+            );
+            let shown = &frame.layers[&1];
+            assert_eq!(shown.count, 4, "all quarters are in view");
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&[camera; 2]),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            let depth = drawn(&device, &queue, &programs, shown, &buffer, SIZE);
+            let back = (proj * view).inverse();
+            // A ray through every pixel meets what is drawn there.
+            let place = |index: usize, depth: f32| {
+                let (x, y) = (index as u32 % SIZE, index as u32 / SIZE);
+                let at = [x, y].map(|n| (n as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0);
+                back.project_point3(Vec3::new(at[0], -at[1], depth))
+            };
+            let rays = (0..depth.len()).map(|index| (eye, (place(index, 0.5) - eye).normalize()));
+            let met = traced(&device, &queue, shown, RayClass::Nearest, rays.collect());
+            let (mut sum, mut beside) = (0.0, 0);
+            for (index, depth) in depth.iter().enumerate().filter(|(_, depth)| **depth > 0.0) {
+                let off = (met[index].t - place(index, *depth).distance(eye)).abs();
+                sum += off.min(0.05);
+                beside += u32::from(off > 0.02);
+            }
+            let (sum, beside) = (sum / depth.len() as f32, beside as f32 / depth.len() as f32);
+            assert!(
+                sum < 0.005 && beside < 0.01,
+                "cubes {cubes}, from {eye}: {sum} m off, {beside} beside"
+            );
+            let mut holes = 0;
+            for (index, depth) in depth.iter().enumerate() {
+                let (x, y) = (index as u32 % SIZE, index as u32 / SIZE);
+                let ndc = Vec3::new(
+                    (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0,
+                    1.0 - (y as f32 + 0.5) / SIZE as f32 * 2.0,
+                    *depth,
+                );
+                if *depth <= 0.0 {
+                    holes += 1;
+                    continue;
+                }
+                let at = back.project_point3(ndc);
+                let cells = (at.x + at.z) / 0.025;
+                // A step of a cube every five cells.
+                let slope = 0.2 - (cells - 1.0) / 5.0 * 0.025;
+                let off = at.y - slope;
+                assert!(
+                    (-0.21..0.03).contains(&off),
+                    "cubes {cubes}: {at} is {off} m off"
+                );
+            }
+            assert_eq!(holes, 0, "cubes {cubes}, from {eye}");
+        }
+    }
+}
+
+/// The sun into a trodden hole: its floor lies in the shadow of its wall as far
+/// as the sun is low, and what is beside the hole does not.
+#[test]
+fn a_hole_lies_in_its_own_shadow() {
+    use glam::{DVec3, Vec3};
+    let Some((device, queue)) = gpu() else { return };
+    for cubes in [false, true] {
+        let layer = trodden(cubes);
+        let camera = helio_core::GpuCameraUniforms::new(
+            glam::Mat4::IDENTITY,
+            helio_core::depth::perspective(0.5, 1.0, 0.05),
+            Vec3::new(0.8, 2.0, 0.8),
+            0.05,
+            1e4,
+            0,
+            [0.0; 2],
+            glam::Mat4::IDENTITY,
+        );
+        let mut frame = crate::frame::Frame::default();
+        let reach = crate::Reach::default();
+        let to = (&device, &queue);
+        frame.update(
+            to,
+            std::slice::from_ref(&layer),
+            &camera,
+            DVec3::ZERO,
+            [64; 2],
+            reach,
+        );
+        // The ground falls 2.5 cm in 12.5 along x and z; the hole is 14 cm
+        // deep, from 70 to 90 cm along x and 55 to 105 along z.
+        let top = |x: f32, z: f32, deep: f32| {
+            Vec3::new(x, deep - ((x + z) / 0.025 - 1.0) / 5.0 * 0.025 + 0.03, z)
+        };
+        let sun = |height: f32| Vec3::new(1.0, height, 0.0).normalize();
+        let rays = vec![
+            // 10 cm from the wall toward the sun, which stands 14 cm over it.
+            (top(0.80, 0.8, 0.06), sun(0.5)),
+            (top(0.80, 0.8, 0.06), sun(3.0)),
+            // Straight up, and from beside the hole.
+            (top(0.80, 0.8, 0.06), Vec3::Y),
+            (top(1.10, 0.8, 0.20), sun(0.5)),
+            (top(0.40, 0.8, 0.20), sun(0.5)),
+        ];
+        let met = traced(
+            &device,
+            &queue,
+            &frame.layers[&1],
+            RayClass::Occlusion,
+            rays,
+        );
+        let dark: Vec<_> = met.iter().map(|hit| hit.through()[0] < 0.5).collect();
+        assert_eq!(dark, [true, false, false, false, false], "cubes {cubes}");
+    }
+}
+
+/// What rays meet of a layer.
+fn traced(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    shown: &crate::frame::Shown,
+    class: RayClass,
+    rays: Vec<(glam::Vec3, glam::Vec3)>,
+) -> Vec<helio_frame_api::rays::stream::SceneHit> {
+    use helio_frame_api::rays::stream::{SceneHit, SceneRay, SceneSurface, StreamHeader, MASK_ALL};
+    use wgpu::util::DeviceExt;
+    let count = rays.len();
+    let cone = SceneRay::cone(0.0, 0.0, MASK_ALL);
+    let rays: Vec<_> = rays
+        .iter()
+        .map(|(from, way)| SceneRay::new(from.to_array(), 1e3, way.to_array(), cone))
+        .collect();
+    let buffer = |contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let storage = wgpu::BufferUsages::STORAGE;
+    let id = buffer(
+        bytemuck::bytes_of(&[3u32, 0, 0, 0]),
+        wgpu::BufferUsages::UNIFORM,
+    );
+    let header = buffer(bytemuck::bytes_of(&StreamHeader::of(count as u32)), storage);
+    let rays = buffer(bytemuck::cast_slice(&rays), storage);
+    let none = vec![SceneHit::default(); count];
+    let hits = buffer(
+        bytemuck::cast_slice(&none),
+        storage | wgpu::BufferUsages::COPY_SRC,
+    );
+    let surfaces = buffer(&vec![0; count * SceneSurface::BYTES as usize], storage);
+    let program = crate::rays::Program::build(device, class);
+    let mut bound = vec![
+        &shown.uniform,
+        &shown.samples,
+        &shown.table,
+        &shown.tops,
+        &id,
+        &header,
+        &rays,
+        &hits,
+    ];
+    bound.extend((class == RayClass::Nearest).then_some(&surfaces));
+    let group = helio_core::gpu_cache::BindGroupSlot::default();
+    let group = group.buffers(device, &program.layout, "loose ground rays", &bound);
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: hits.size(),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&program.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        let [x, y, z] = helio_frame_api::rays::stream::groups(count as u32);
+        pass.dispatch_workgroups(x, y, z);
+    }
+    encoder.copy_buffer_to_buffer(&hits, 0, &read, 0, hits.size());
+    queue.submit([encoder.finish()]);
+    read.slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let data = read.slice(..).get_mapped_range().unwrap();
+    bytemuck::cast_slice(&data).to_vec()
+}
+
+/// The depths of a layer drawn alone.
+fn drawn(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    programs: &crate::pass::SurfacePrograms,
+    shown: &crate::frame::Shown,
+    camera: &wgpu::Buffer,
+    size: u32,
+) -> Vec<f32> {
+    use helio_frame_api::gbuffer;
+    let texture = |format, usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: usage | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    };
+    let targets =
+        gbuffer::TARGET_FORMATS.map(|format| texture(format, wgpu::TextureUsages::empty()));
+    let views = targets
+        .each_ref()
+        .map(|t| t.create_view(&Default::default()));
+    let attachments = views.each_ref().map(|view| {
+        Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations::default(),
+        })
+    });
+    let depth = texture(
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureUsages::COPY_SRC,
+    );
+    let depth_view = depth.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let buffers = [camera, &shown.uniform, &shown.draws, &shown.samples];
+        let entries: Vec<_> = (0..)
+            .zip(buffers)
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect();
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &programs.layout,
+            entries: &entries,
+        });
+        let kind = usize::from(shown.cubes);
+        let (indices, count) = &programs.indices[kind];
+        pass.set_pipeline(&programs.pipelines[kind]);
+        pass.set_bind_group(0, &group, &[]);
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
+        pass.draw_indexed(0..*count, 0, 0..shown.count);
+    }
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(size * size * 4),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        depth.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &read,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: None,
+            },
+        },
+        depth.size(),
+    );
+    queue.submit([encoder.finish()]);
+    read.slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let data = read.slice(..).get_mapped_range().unwrap();
+    bytemuck::cast_slice(&data).to_vec()
+}

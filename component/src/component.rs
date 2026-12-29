@@ -25,6 +25,16 @@ impl LooseSubstance {
     }
 }
 
+/// How it is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Reflectable)]
+pub enum LooseLook {
+    /// One surface.
+    #[default]
+    Smooth,
+    /// Small cubes, four to the side of a terrain block.
+    Cubes,
+}
+
 /// Snow, mud or sand that lies on the ground and keeps the marks of what goes
 /// over it.
 ///
@@ -51,6 +61,9 @@ pub struct LooseGroundComponent {
     /// soaked ground carries less.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Ground")]
     pub wetness: f32,
+    /// One surface, or small cubes for a world of blocks.
+    #[property(category = "Ground")]
+    pub look: LooseLook,
     /// It lies only within the box of `size` around its object. Off: it lies
     /// everywhere.
     #[property(category = "Bounds")]
@@ -68,6 +81,7 @@ impl Default for LooseGroundComponent {
             depth: 0.2,
             firmness: 0.0,
             wetness: 0.0,
+            look: LooseLook::Smooth,
             bounded: false,
             size: [50.0, 20.0, 50.0],
         }

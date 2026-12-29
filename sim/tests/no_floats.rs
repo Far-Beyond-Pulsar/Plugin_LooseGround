@@ -1,4 +1,6 @@
 //! The library has no float: two machines must get the same ground.
+// It reads its own sources, which are in no project.
+#![allow(clippy::disallowed_methods)]
 
 #[test]
 fn no_floats() {

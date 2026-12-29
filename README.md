@@ -3,8 +3,8 @@
 Mud, snow and sand for Pulsar (`pulsar.loose_ground`): one layer of loose stuff on whatever is solid, that feet and
 wheels press, that slides where it stands too steep, and that wind and water will carry.
 
-**State:** the ground keeps marks, on level ground and all the way round a planet. Nothing draws them yet, they are not
-saved, and nothing slows down in them. The plan is in `DESIGN.md`.
+**State:** the ground keeps marks, on level ground and all the way round a planet, and shows them. They are not saved
+yet, and nothing slows down in them. The plan is in `DESIGN.md`.
 
 ## In a level
 
@@ -20,9 +20,11 @@ Add a `LooseGroundComponent`:
 | `substance` | Snow, Mud or Sand |
 | `depth` | how deep it lies where nobody trod, up to 1 m |
 | `firmness`, `wetness` | from loose to packed, from dry to soaked |
+| `look` | Smooth: one surface. Cubes: small cubes of 2.5 cm, for a world of blocks |
 | `bounded`, `size` | only in a box around the object |
 
-It lies on the highest thing at each place: on a roof, and not under it. Characters with a controller and vehicles
+It lies on the highest thing at each place: on a roof, and not under it. It fills hollows and steps that are lower than
+it is deep, and there is less of it where the ground is too steep to hold it. Characters with a controller and vehicles
 leave marks by themselves, through `pulsar_treads`. **Project Settings > Loose Ground** limits the memory of the marks;
 beyond it the oldest fill up again.
 
@@ -31,13 +33,36 @@ beyond it the oldest fill up again.
 | Crate | What |
 |---|---|
 | `sim/` (`loose_ground_sim`) | the ground itself: cells of 2.5 cm in whole numbers, pressed, sliding, at rest. No engine, no dependency |
-| `component/` (`loose_ground_component`) | the component, where a cell is on flat ground and on a planet (`place`), what lies where nobody trod (`site`), and the runs beside the game (`marks`) |
-| `.` (`loose_ground_plugin`) | the root: registers the component, its system and its settings |
+| `component/` (`loose_ground_component`) | the component, where a cell is on flat ground and on a planet (`place`), what lies where nobody trod (`site`), the runs beside the game (`marks`), and what lies around who looks (`shown`) |
+| `api/` (`helio-loose-ground-api`) | what the scene tells a renderer: the layers, and patches of samples around the eye in levels, each twice as coarse as the one before |
+| `feature/` (`helio-pass-loose-ground`) | draws them: a surface near the eye, and a cover over everything that is open to the sky |
+| `.` (`loose_ground_plugin`) | the root: registers the component, its systems, its settings and, with the feature `gpu`, what draws it |
+
+## How it is drawn
+
+The surface is part of the G-buffer (`Geometry: Loose Ground`), so light and fog need nothing of their own. It is drawn
+from patches of 64 x 64 squares in four levels, to about 35 m, where it sinks into the ground. Its shading follows a
+curve through the samples (a quadratic B-spline), not straight lines between them. The cover
+(`Geometry: Loose Ground Cover`) is one pass over the screen that colours whatever faces the sky: the ground further
+away, roofs, rocks, trees and grass. A pixel that lies under something solid is left as it is.
+
+The frame's light rays meet the surface as well (`loose_ground_rays.wgsl`), so a print lies in the shadow of its own
+wall and snow lights what stands in it. A ray passes over a patch that it stays above in one step, and walks from cell
+to cell through the others, for 32 cells of each size at most. It meets what is drawn: the tests send a ray through
+every pixel of a patch, and cubes are where they are drawn to a thousandth of a millimetre, the smooth surface to 4 mm.
+
+The shaders take their look and their shape from the same places (`loose_ground_look.wgsl`,
+`loose_ground_patches.wgsl`) and know places from the eye alone (`loose_ground_place.wgsl`), so a footprint on a planet
+of the Earth's size is where it should be to a hundredth of a millimetre.
+
+What is not there yet: rays do not see the cover, only the surface near by, and the ground under a planet that spins has
+no motion for it.
 
 A layer nobody treads on costs a look at the list of treads each frame. Everything else is worked out by a job beside
 the game, for the tiles (1.6 x 1.6 m, 32 KB) that something touched.
 
 ```
+cargo test -p helio-loose-ground-api -p helio-pass-loose-ground
 cargo test -p loose_ground_sim -p loose_ground_component -p loose_ground_plugin -p scenedb_impl -p profiling_impl
 cargo run --release -p loose_ground_sim --example look <folder>    pictures of prints and ruts, and what 1,000 feet cost
 ```

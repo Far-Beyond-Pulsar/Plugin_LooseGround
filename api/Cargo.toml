@@ -1,0 +1,15 @@
+[package]
+name = "helio-loose-ground-api"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Loose ground's public contract: the layers a scene shows, and the patches of them that are kept around whoever looks"
+
+[dependencies]
+helio-core = { workspace = true }
+bytemuck = { workspace = true, features = ["derive"] }
+glam = { workspace = true }
+parking_lot = { workspace = true }
+
+[lints]
+workspace = true

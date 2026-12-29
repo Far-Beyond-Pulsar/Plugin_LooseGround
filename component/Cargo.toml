@@ -5,8 +5,14 @@ edition = "2024"
 publish = false
 description = "Loose ground (pulsar.loose_ground): the component, and the marks that feet and wheels leave in it"
 
+[features]
+default = ["gpu"]
+# What a renderer is told. A dedicated server builds the marks without it.
+gpu = ["dep:helio-loose-ground-api"]
+
 [dependencies]
 loose_ground_sim = { workspace = true }
+helio-loose-ground-api = { workspace = true, optional = true }
 # What presses on the ground, and where the ground is.
 pulsar_treads = { workspace = true }
 pulsar_solids = { workspace = true }

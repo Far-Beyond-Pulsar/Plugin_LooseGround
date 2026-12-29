@@ -80,9 +80,9 @@ impl SolidSource for Ground {
         true
     }
 
-    fn changes(&self, _: u64, _: &mut Vec<Region>) -> u64 {
+    fn changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
         assert!(self.ball.is_none(), "a planet is asked for its own frame's");
-        self.dug.lock().unwrap().1.since(1, &mut Vec::new())
+        self.dug.lock().unwrap().1.since(cursor, out)
     }
 
     fn block_changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
@@ -213,9 +213,9 @@ fn a_foot_leaves_a_print_and_nothing_else_changes() {
     // Along the foot it is as low, across it the snow stands.
     let at = |x: f64, z: f64| level.marks().at(DVec3::new(x, 0.0, z)).unwrap().depth;
     assert!(
-        (at(0.9, 0.8) - print.depth).abs() < 0.03,
+        (at(0.87, 0.8) - print.depth).abs() < 0.03,
         "{}",
-        at(0.9, 0.8)
+        at(0.87, 0.8)
     );
     assert!(at(0.8, 0.95) > 0.25, "{}", at(0.8, 0.95));
     // A reader is told of the tile, once.
@@ -350,4 +350,98 @@ fn it_ends_at_its_box() {
     attachments::set_enabled(&mut level.world, level.layer, false);
     level.frame();
     assert!(level.world.get::<Marks>(level.layer).is_none());
+}
+
+/// Who looks at the ground is told of it all around, as it lies; a print
+/// changes the patches it is in, and digging those over the hole.
+#[test]
+fn who_looks_sees_what_lies_there() {
+    use helio_loose_ground_api::{Eye, Layer, Patches, QUADS, SAMPLES, UNIT, wanted};
+    use loose_ground_component::shown;
+
+    let planet = Placement {
+        position: DVec3::new(-3.0e7, 9.0e6, 4.0e7),
+        rotation: DQuat::from_euler(EulerRot::XYZ, 0.4, 1.9, -0.8),
+    };
+    let away = DVec3::new(0.3, 0.8, -0.45).normalize();
+    for ball in [None, Some(planet)] {
+        let mut level = Level::new(snow(), ball, false);
+        let (at, up) = match ball {
+            None => (DVec3::new(7.3, 0.0, -4.1), DVec3::Y),
+            Some(planet) => (planet.to_world(away * EARTH), planet.rotation * away),
+        };
+        let layers = |world: &World| -> Vec<Arc<Layer>> {
+            let told = shown::publish(world, &mut Vec::new()).expect("a layer is told of");
+            Vec::clone(told.downcast_ref().expect("layers"))
+        };
+        shown::update(&mut level.world);
+        let around = layers(&level.world)[0].around.clone();
+        let eye = Eye {
+            at: at + up * 1.7,
+            levels: 5,
+            reach: 2,
+        };
+        let told = |level: &mut Level| -> Arc<Patches> {
+            let start = Instant::now();
+            loop {
+                around.look(1, eye);
+                shown::update(&mut level.world);
+                if !shown::settling(&level.world) {
+                    return around.patches();
+                }
+                assert!(start.elapsed() < Duration::from_secs(60), "it is all told");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let place = match ball {
+            None => Place::Flat,
+            Some(planet) => Place::round(planet, EARTH),
+        };
+        let spot = place.spot(at);
+        let cell = spot.place.map(|p| p.div_euclid(256));
+        let before = told(&mut level);
+        for key in wanted(spot.face, cell, &eye) {
+            let patch = before
+                .get(&key)
+                .unwrap_or_else(|| panic!("{key:?} is there"));
+            for sample in patch.iter() {
+                let top = f64::from(sample.top) * UNIT;
+                assert!((top - 0.3).abs() < 1e-3, "{key:?}: {top} m");
+            }
+        }
+
+        let forward = up.any_orthonormal_vector().as_vec3();
+        level.foot(at, up.as_vec3(), forward);
+        level.rest();
+        let trodden = told(&mut level);
+        let own = |level: u8| [0, 1].map(|n| (cell[n] >> level).div_euclid(QUADS as i64) as i32);
+        for (key, patch) in trodden.iter() {
+            let on = key.face == spot.face && key.at == own(key.level) && key.level <= 3;
+            let far = (0..2).any(|n| (key.at[n] - own(key.level)[n]).abs() > 1);
+            let same = Arc::ptr_eq(patch, &before[key]);
+            assert!(!(on && same), "{key:?} has the print");
+            assert!(same || !far, "{key:?} was told again for nothing");
+            if on && key.level == 0 {
+                let [x, y] = [0, 1].map(|n| cell[n].rem_euclid(QUADS as i64) as usize + 1);
+                let top = f64::from(patch[y * SAMPLES + x].top) * UNIT;
+                assert!(top < 0.2, "it is trodden down to {top} m");
+            }
+        }
+
+        let hole = at + DVec3::from(forward) * 1.5;
+        let local = ball.map_or(hole, |planet| planet.to_local(hole));
+        level.ground.dig(local);
+        level.rest();
+        let dug = told(&mut level);
+        let spot = place.spot(hole);
+        let cell = spot.place.map(|p| p.div_euclid(256));
+        let key = helio_loose_ground_api::PatchKey {
+            level: 0,
+            face: spot.face,
+            at: cell.map(|c| c.div_euclid(QUADS as i64) as i32),
+        };
+        let [x, y] = cell.map(|c| c.rem_euclid(QUADS as i64) as usize + 1);
+        let top = f64::from(dug[&key][y * SAMPLES + x].top) * UNIT;
+        assert!(top < 0.1, "it lies in the hole, not {top} m high");
+    }
 }

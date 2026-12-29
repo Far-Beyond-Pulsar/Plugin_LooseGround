@@ -9,7 +9,6 @@
 //! Readers get tiles that never change under them ([`Marks::tiles`]), and what
 //! changed since they last asked ([`Marks::changes`]).
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -18,7 +17,7 @@ use loose_ground_sim::{Cell, Field, MM, PLACE, SIDE, Sole, Tile, TileKey};
 use parking_lot::Mutex;
 use pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_scene_model::{TransformValue, attachments};
-use pulsar_scenedb::Entity;
+use pulsar_scenedb::{Entity, World};
 use pulsar_solids::{ChangeLog, Everything, PlacedSource, Placement, Region, SolidSource};
 use pulsar_treads::{Kind, Tread};
 use pulsar_world_registry::systems::SystemContext;
@@ -59,10 +58,50 @@ impl Everything for Changed {
 
 /// What a layer is made of and lies on. Another one starts without marks.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Recipe {
-    substance: loose_ground_sim::Substance,
-    cover: Cell,
-    bounds: Option<Bounds>,
+pub(crate) struct Recipe {
+    pub substance: loose_ground_sim::Substance,
+    pub cover: Cell,
+    pub bounds: Option<Bounds>,
+}
+
+impl Recipe {
+    pub fn of(world: &World, object: Entity, layer: &LooseGroundComponent) -> Self {
+        let bounds = layer.bounded.then(|| {
+            let pose = world_transform_of(world, object).unwrap_or_default();
+            Bounds {
+                at: placement(&pose),
+                half: Vec3::from(layer.size).as_dvec3() * 0.5,
+            }
+        });
+        Self {
+            substance: layer.substance.numbers(),
+            cover: layer.cover(),
+            bounds,
+        }
+    }
+
+    /// The ground it lies on, for a run beside the game.
+    pub fn ground(
+        &self,
+        place: Place,
+        own: Option<u64>,
+        sources: &[(&'static str, PlacedSource)],
+    ) -> Ground {
+        let (mine, others): (Vec<_>, Vec<_>) = sources
+            .iter()
+            .map(|(_, placed)| (placed.id, placed.source.clone()))
+            .partition(|(id, _)| own == Some(*id));
+        let only = |sources: Vec<(u64, Arc<dyn SolidSource>)>| sources.into_iter().map(|s| s.1);
+        Ground {
+            place,
+            own: only(mine).next(),
+            others: only(others).collect(),
+            of: self.substance,
+            cover: self.cover,
+            bounds: self.bounds,
+            unknown: Mutex::default(),
+        }
+    }
 }
 
 /// The marks in a layer of loose ground.
@@ -77,8 +116,7 @@ pub struct Marks {
     waiting: Vec<Tread>,
     /// Runs that are due, in slides.
     owed: f32,
-    /// Where the reading of each source's changes is, by its id.
-    read: Vec<(u64, u64)>,
+    read: Changes,
     dug: Vec<Region>,
     work: Option<Work>,
     /// The run that is going on puts its work back here.
@@ -178,7 +216,7 @@ impl Marks {
         self.changes.push(Changed::All);
         self.work = None;
         self.back = None;
-        self.read.clear();
+        self.read = Changes::default();
         self.dug.clear();
         self.recipe = Some(recipe);
         self.place = Some(place);
@@ -208,7 +246,11 @@ impl Marks {
         if self.waiting.is_empty() && self.tiles.is_empty() || self.back.is_some() {
             return;
         }
-        self.follow(own, sources);
+        self.read.read(&place, own, sources, &mut self.dug);
+        if self.tiles.is_empty() {
+            // Nobody trod anywhere: the ground is read when somebody does.
+            self.dug.clear();
+        }
         if self.rests() {
             return;
         }
@@ -218,20 +260,7 @@ impl Marks {
             run: 0,
             stale: BTreeSet::new(),
         });
-        let (mine, others): (Vec<_>, Vec<_>) = sources
-            .iter()
-            .map(|(_, placed)| (placed.id, placed.source.clone()))
-            .partition(|(id, _)| own == Some(*id));
-        let only = |sources: Vec<(u64, Arc<dyn SolidSource>)>| sources.into_iter().map(|s| s.1);
-        let ground = Ground {
-            place,
-            own: only(mine).next(),
-            others: only(others).collect(),
-            of: recipe.substance,
-            cover: recipe.cover,
-            bounds: recipe.bounds,
-            unknown: RefCell::default(),
-        };
+        let ground = recipe.ground(place, own, sources);
         let run = Run {
             ground,
             treads: std::mem::take(&mut self.waiting),
@@ -247,36 +276,46 @@ impl Marks {
             *back.lock() = Some(done);
         });
     }
+}
 
-    /// Reads where the ground changed.
-    fn follow(&mut self, own: Option<u64>, sources: &[(&'static str, PlacedSource)]) {
+/// Reads where the ground of a layer changed.
+#[derive(Default)]
+pub(crate) struct Changes {
+    /// Where the reading of each source's changes is, by its id.
+    read: Vec<(u64, u64)>,
+}
+
+impl Changes {
+    /// Adds where the ground that is at `place`, `own` being the planet's,
+    /// changed since the last time. The first time everything did.
+    pub fn read(
+        &mut self,
+        place: &Place,
+        own: Option<u64>,
+        sources: &[(&'static str, PlacedSource)],
+        out: &mut Vec<Region>,
+    ) {
         let before = std::mem::take(&mut self.read);
         for (_, placed) in sources {
             let cursor = before.iter().find(|(id, _)| *id == placed.id);
-            let first = self.dug.len();
+            let first = out.len();
+            let cursor = cursor.map_or(0, |(_, cursor)| *cursor);
             // A planet that turns is the same ground: its changes are in its own frame.
-            let mut read = |cursor| {
-                if own == Some(placed.id) {
-                    placed.source.block_changes(cursor, &mut self.dug)
-                } else {
-                    placed.source.changes(cursor, &mut self.dug)
-                }
+            let next = if own == Some(placed.id) {
+                placed.source.block_changes(cursor, out)
+            } else {
+                placed.source.changes(cursor, out)
             };
-            let next = read(cursor.map_or(0, |(_, cursor)| *cursor));
             if own == Some(placed.id)
-                && let Some(Place::Round { at, .. }) = self.place
+                && let Place::Round { at, .. } = place
             {
-                for region in &mut self.dug[first..] {
+                for region in &mut out[first..] {
                     if region.min.is_finite() {
-                        *region = around(&at, region);
+                        *region = around(at, region);
                     }
                 }
             }
             self.read.push((placed.id, next));
-        }
-        if self.tiles.is_empty() {
-            // Nobody trod anywhere: the ground is read when somebody does.
-            self.dug.clear();
         }
     }
 }
@@ -316,7 +355,7 @@ impl Run {
             }
         }
         // What was laid before its ground was there is laid again by the next to tread there.
-        for tile in self.ground.unknown.borrow().iter() {
+        for tile in self.ground.unknown.lock().iter() {
             work.field.forget(*tile);
         }
         let changed = work.field.take_changed();
@@ -439,7 +478,10 @@ fn placement(pose: &TransformValue) -> Placement {
 }
 
 /// The planet that `object` is, or the level's ground.
-fn ground_of(object: Entity, sources: &[(&'static str, PlacedSource)]) -> (Place, Option<u64>) {
+pub(crate) fn ground_of(
+    object: Entity,
+    sources: &[(&'static str, PlacedSource)],
+) -> (Place, Option<u64>) {
     let round = sources.iter().find_map(|(_, placed)| {
         let mine = placed.of.is_some_and(|of| of.object == object);
         let ball = placed.source.ball().filter(|_| mine)?;
@@ -475,18 +517,7 @@ pub fn update(ctx: &mut SystemContext<'_>) {
             continue;
         };
         let (place, own) = ground_of(object, &sources);
-        let bounds = layer.bounded.then(|| {
-            let pose = world_transform_of(world, object).unwrap_or_default();
-            Bounds {
-                at: placement(&pose),
-                half: Vec3::from(layer.size).as_dvec3() * 0.5,
-            }
-        });
-        let recipe = Recipe {
-            substance: layer.substance.numbers(),
-            cover: layer.cover(),
-            bounds,
-        };
+        let recipe = Recipe::of(world, object, &layer);
         // What was trodden before it lay there left no mark in it.
         let end = pulsar_treads::of(world).map_or(0, |treads| treads.end());
         if world.get::<Marks>(instance).is_none() {

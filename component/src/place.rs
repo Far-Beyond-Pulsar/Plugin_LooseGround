@@ -143,6 +143,12 @@ impl Place {
     /// heights, in the world.
     pub fn world(&self, tile: TileKey, on: [i32; 2], over: f64) -> DVec3 {
         let cell = [0, 1].map(|n| f64::from(tile.at[n]) * SIDE as f64 + f64::from(on[n]) + 0.5);
+        self.above(tile.face, cell, over)
+    }
+
+    /// The place `cell` cells along a face, `over` metres over 0 of the
+    /// ground's heights, in the world.
+    pub fn above(&self, face: u8, cell: [f64; 2], over: f64) -> DVec3 {
         match self {
             Self::Flat => DVec3::new(cell[0] * CELL, over, cell[1] * CELL),
             Self::Round {
@@ -151,7 +157,7 @@ impl Place {
                 cell: angle,
             } => {
                 let on = OnFace {
-                    face: tile.face,
+                    face,
                     angles: cell.map(|c| c * angle),
                 };
                 at.to_world(on.up() * (radius + over))

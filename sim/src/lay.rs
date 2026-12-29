@@ -1,10 +1,13 @@
 //! How it lies where nobody touched it.
 
-use crate::cell::{CELL, Cell, SIDE};
+use crate::cell::{CELL, Cell};
 use crate::substance::Substance;
 
-/// The widest margin of ground that is looked at: 80 cm.
+/// The widest margin of ground that is looked at for what slides: 80 cm.
 const WIDEST: usize = 32;
+/// What falls fills the hollows: its top follows the ground as it is on
+/// average around, from this many cells away (40 cm) and nearer ([`evened`]).
+const FILLS: i32 = 16;
 
 impl Substance {
     /// How much of it lies `depth` deep (1/64 mm) when `firm`.
@@ -14,32 +17,47 @@ impl Substance {
     }
 
     /// How many cells of ground around a tile [`Self::lie`] needs where `cover` lies: an edge
-    /// that far away may still take something from it.
-    pub fn margin(&self, cover: Cell) -> usize {
-        let slope = self.stands_at(cover.firm, cover.wet).max(1);
-        ((self.depth(cover) / slope) as usize + 1).min(WIDEST)
+    /// that far away may still take something from it. Each stands for `wide` x `wide` cells.
+    pub fn margin(&self, cover: Cell, wide: i32) -> usize {
+        let deep = most(self.depth(cover));
+        ((deep / self.steepest(cover, wide)) as usize + 1).min(WIDEST) + fills(wide)
     }
 
-    /// Lays `cover` on a tile, and less of it toward an edge and on ground too steep for it, so
+    /// How much higher `cover` may lie than what is `wide` cells away.
+    fn steepest(&self, cover: Cell, wide: i32) -> i32 {
+        let slope = self.stands_at(cover.firm, cover.wet).min(CELL * 64);
+        slope.max(1).saturating_mul(wide)
+    }
+
+    /// Lays `cover` on a tile: more of it in hollows, less on bumps, and less of it toward an edge and on ground too steep for it, so
     /// that it rests as it lies. `ground` is the solid ground of the tile and of `margin` cells
-    /// around it, row by row, and `lies` where on it anything may lie.
+    /// around it, row by row, and `lies` where on it anything may lie. From afar one cell may
+    /// stand for `wide` x `wide` of them ([`Self::margin`]). As many as `cells` has: a square.
     pub fn lie(
         &self,
         cover: Cell,
+        wide: i32,
         ground: &[i32],
         lies: &[bool],
         margin: usize,
         cells: &mut [Cell],
     ) {
-        let wide = SIDE + 2 * margin;
+        let side = cells.len().isqrt();
+        let slope = self.steepest(cover, wide);
+        let fills = FILLS / wide;
+        let wide = side + 2 * margin;
         assert_eq!(ground.len(), wide * wide, "the tile and its margin");
         assert_eq!(lies.len(), ground.len(), "as many as there are cells");
-        let slope = self.stands_at(cover.firm, cover.wet).min(CELL * 64);
         let deep = self.depth(cover);
+        let level = evened(ground, wide, fills as usize, deep);
         let mut top: Vec<i32> = ground
             .iter()
             .zip(lies)
-            .map(|(ground, lies)| ground + if *lies { deep } else { 0 })
+            .zip(level)
+            .map(|((ground, lies), level)| {
+                let most = if *lies { most(deep) } else { 0 };
+                (level + deep).clamp(*ground, ground + most)
+            })
             .collect();
         // No top is more than `slope` over the one beside it, but for bare ground: the highest
         // such tops there are. Swept both ways until nothing changes; a few times is enough.
@@ -74,14 +92,68 @@ impl Substance {
                 break;
             }
         }
+        let amount = self.amount_for(most(deep), cover.firm);
         for (index, cell) in cells.iter_mut().enumerate() {
-            let at = (index / SIDE + margin) * wide + index % SIDE + margin;
+            let at = (index / side + margin) * wide + index % side + margin;
             *cell = Cell {
                 amount: self
                     .amount_for(top[at] - ground[at], cover.firm)
-                    .min(cover.amount),
+                    .min(amount),
                 ..cover
             };
         }
     }
+}
+
+/// The most that lies in a hollow where `deep` lies on level ground.
+fn most(deep: i32) -> i32 {
+    deep + deep / 2
+}
+
+/// How far away, in cells that each stand for `wide`, [`evened`] looks in all.
+fn fills(wide: i32) -> usize {
+    (2 * FILLS / wide).saturating_sub(1).max(0) as usize
+}
+
+/// A square of heights, `side` wide, each as high as those around it are on
+/// average: of three by three, `first` cells apart, then half as far, down to one. What
+/// is more than `deep` higher or lower counts for less, and from twice that on
+/// for nothing: what lies on a roof does not see the ground under it.
+fn evened(heights: &[i32], side: usize, mut first: usize, deep: i32) -> Vec<i32> {
+    let mut now = heights.to_vec();
+    let mut next = now.clone();
+    let deep = i64::from(deep);
+    while first > 0 {
+        for (index, next) in next.iter_mut().enumerate() {
+            let (x, y) = (index % side, index / side);
+            let own = i64::from(now[index]);
+            // Itself, and those before and after it where there are any. It counts double each
+            // way, by which all the steps together are one even hill of weights.
+            let near = |at: usize| {
+                [
+                    (at.checked_sub(first), 1),
+                    (Some(at), 2),
+                    (Some(at + first), 1),
+                ]
+            };
+            let mut more = 0;
+            for (y, down) in near(y) {
+                let Some(y) = y.filter(|y| *y < side) else {
+                    continue;
+                };
+                for (x, across) in near(x) {
+                    let Some(x) = x.filter(|x| *x < side) else {
+                        continue;
+                    };
+                    let off = i64::from(now[y * side + x]) - own;
+                    more +=
+                        down * across * off.signum() * off.abs().min(2 * deep - off.abs()).max(0);
+                }
+            }
+            *next = (own + more.div_euclid(16)) as i32;
+        }
+        std::mem::swap(&mut now, &mut next);
+        first /= 2;
+    }
+    now
 }

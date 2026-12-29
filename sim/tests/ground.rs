@@ -286,7 +286,7 @@ struct Blocks {
 
 impl Site for Blocks {
     fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
-        let margin = self.of.margin(self.cover);
+        let margin = self.of.margin(self.cover, 1);
         let wide = SIDE + 2 * margin;
         let side = SIDE as i32;
         let high = |x: i32, y: i32| {
@@ -304,7 +304,7 @@ impl Site for Blocks {
             *ground = around[(index / SIDE + margin) * wide + index % SIDE + margin];
         }
         let lies = vec![true; around.len()];
-        self.of.lie(self.cover, &around, &lies, margin, cells);
+        self.of.lie(self.cover, 1, &around, &lies, margin, cells);
     }
 }
 
@@ -378,4 +378,68 @@ fn a_forgotten_tile_is_as_it_was() {
     assert!(field.take_changed().contains(&key));
     let sunk = field.press(&boot([0.8, 0.8]), &site);
     assert!(sunk.deep > 100 * MM, "fresh snow again: {sunk:?}");
+}
+
+/// What falls on steps of 10 cm fills them: its top is a slope, and no more is on a roof's edge
+/// or by its wall for the drop there.
+#[test]
+fn it_fills_steps_and_not_storeys() {
+    let of = KINDS[0].1;
+    let cover = Cell {
+        amount: of.amount_for(200 * MM, 0),
+        firm: 0,
+        wet: 0,
+    };
+    let margin = of.margin(cover, 1);
+    let wide = SIDE + 2 * margin;
+    let lie = |ground: &dyn Fn(i32) -> i32| {
+        let row: Vec<i32> = (0..wide as i32)
+            .map(|x| ground(x - margin as i32))
+            .collect();
+        let ground = row.repeat(wide);
+        let mut cells = vec![Cell::default(); SIDE * SIDE];
+        let lies = vec![true; ground.len()];
+        of.lie(cover, 1, &ground, &lies, margin, &mut cells);
+        let top = |x: usize| ground[x + margin] + of.depth(cells[SIDE * 32 + x]);
+        (0..SIDE).map(top).collect::<Vec<_>>()
+    };
+    // A step each metre.
+    let tops = lie(&|x| x.div_euclid(40) * 100 * MM);
+    for pair in tops.windows(2) {
+        let rise = pair[1] - pair[0];
+        assert!((0..=6 * MM).contains(&rise), "{} mm a cell", rise / MM);
+    }
+    // A roof 3 m over the ground, whose edge is in the middle.
+    let tops = lie(&|x| if x < 32 { 3000 * MM } else { 0 });
+    let deep = of.depth(cover);
+    assert_eq!((tops[0], tops[63]), (3000 * MM + deep, deep));
+    assert!(tops[33] <= deep, "no drift by the wall");
+}
+
+/// A wheel that rolls leaves an even track: where one step ends and the next begins is less of a
+/// ridge than a tyre's own pattern (8 mm) would leave.
+#[test]
+fn a_track_is_even_along() {
+    for (kind, (name, ..)) in KINDS.into_iter().enumerate() {
+        let site = site(kind);
+        let mut field = Field::new(site.of);
+        for step in 0..40 {
+            let wheel = Tread {
+                sole: Sole::Square {
+                    half: [metres(0.125), metres(0.11)],
+                },
+                load: 3_500,
+                ..boot([f64::from(step) * 0.1, 0.8])
+            };
+            field.press(&wheel, &site);
+            field.settle(&site);
+        }
+        while field.settle(&site) {}
+        let along: Vec<i32> = (40..120).map(|x| height(&field, [x, 32])).collect();
+        let (low, high) = (along.iter().min().unwrap(), along.iter().max().unwrap());
+        let deep = site.deep * MM - low;
+        assert!(deep > 20 * MM, "{name}: {} mm deep", deep / MM);
+        let off = high - low;
+        assert!(off <= 5 * MM, "{name}: {} mm uneven", off / MM);
+    }
 }

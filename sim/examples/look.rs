@@ -90,8 +90,7 @@ fn main() {
                                 half: [metres(0.09), metres(0.11)],
                             },
                             load: 3_600,
-                            // It rolls: what it pushes, it pushes ahead.
-                            push: turn(angle).map(|v| v / 2),
+                            push: [0, 0],
                         },
                         &site,
                     );
@@ -188,10 +187,10 @@ fn draw(field: &Field, site: &Bumps, colour: [f64; 3], path: &str) {
                 face: 0,
                 at: [tx as i32, ty as i32],
             });
-            for n in 0..SIDE * SIDE {
+            for (n, top) in tile.iter().enumerate() {
                 let (x, y) = (tx * SIDE + n % SIDE, ty * SIDE + n / SIDE);
                 if x <= wide && y <= high {
-                    tops[y * (wide + 1) + x] = f64::from(tile[n]) / f64::from(CELL);
+                    tops[y * (wide + 1) + x] = f64::from(*top) / f64::from(CELL);
                 }
             }
         }
@@ -230,5 +229,7 @@ fn draw(field: &Field, site: &Bumps, colour: [f64; 3], path: &str) {
             out.extend(colour.map(|c: f64| (c * shade).min(255.0) as u8));
         }
     }
+    // A picture for who runs this, outside any project.
+    #[allow(clippy::disallowed_methods)]
     std::fs::write(path, out).unwrap();
 }

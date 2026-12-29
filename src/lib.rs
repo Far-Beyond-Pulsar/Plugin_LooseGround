@@ -26,10 +26,14 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
         bytes: include_bytes!("../icon.png"),
     });
     runtime::build(p);
+    #[cfg(feature = "gpu")]
+    rendering::build(p);
 }
 
 pub use loose_ground_component;
 
+#[cfg(feature = "gpu")]
+mod rendering;
 pub mod runtime;
 
 // The plugin as a library of its own, loaded by the editor from `plugins/editor`

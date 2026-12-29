@@ -1,0 +1,550 @@
+//! The two passes of loose ground, both in the G-buffer phase.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use helio_core::compile::Compiling;
+use helio_core::gpu_cache::BindGroupSlot;
+use helio_core::graph::ports::{Io, Opt, Port, PortDecl, Ports, Texture, Value};
+use helio_core::shader::ShaderSnippet;
+use helio_core::{
+    PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult, ViewDescription,
+};
+use helio_frame_api::gbuffer::{self, GBufferTargets};
+use helio_loose_ground_api::{Layer, LAYERS, QUADS};
+
+use crate::frame::{Reach, SharedFrame};
+
+pub(crate) const PLACE: ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use loose_ground_place",
+    "../shaders/loose_ground_place.wgsl"
+);
+pub(crate) const LOOK: ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use loose_ground_look",
+    "../shaders/loose_ground_look.wgsl"
+);
+pub(crate) const PATCHES: ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use loose_ground_patches",
+    "../shaders/loose_ground_patches.wgsl"
+);
+pub(crate) const TABLE: ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use loose_ground_table",
+    "../shaders/loose_ground_table.wgsl"
+);
+pub(crate) const SURFACE_SNIPPETS: [ShaderSnippet; 6] = [
+    gbuffer::SURFACE_SNIPPET,
+    gbuffer::OUTPUT_SNIPPET,
+    gbuffer::MOTION_SNIPPET,
+    PLACE,
+    LOOK,
+    PATCHES,
+];
+pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 3] = [PLACE, LOOK, TABLE];
+
+/// Squares along a quarter of a patch, which one draw is.
+const HALF: u16 = QUADS as u16 / 2;
+
+/// The corners of a quarter as one surface, and what hangs down at its sides:
+/// x, y in 6 bits each, and whether it hangs.
+fn smooth_indices() -> Vec<u16> {
+    let at = |x: u16, y: u16| x | y << 6;
+    const HANGS: u16 = 1 << 12;
+    let mut indices = Vec::new();
+    let mut quad = |a: u16, b: u16, c: u16, d: u16| indices.extend([a, b, c, c, b, d]);
+    for y in 0..HALF {
+        for x in 0..HALF {
+            quad(at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1));
+        }
+        for side in [0, HALF] {
+            let (first, next) = (at(side, y), at(side, y + 1));
+            quad(first, next, first | HANGS, next | HANGS);
+            let (first, next) = (at(y, side), at(y + 1, side));
+            quad(first, next, first | HANGS, next | HANGS);
+        }
+    }
+    indices
+}
+
+/// The corners of a quarter's cubes: which corner (2 bits), which side (2), and
+/// the cell, counted from the one before the first (6 bits each).
+fn cube_indices() -> Vec<u16> {
+    let mut indices = Vec::new();
+    for y in 0..=HALF {
+        for x in 0..=HALF {
+            for side in 0..3 {
+                let first = side << 2 | x << 4 | y << 10;
+                indices.extend([0, 1, 2, 2, 1, 3].map(|corner| first | corner));
+            }
+        }
+    }
+    indices
+}
+
+/// The ports of [`SurfacePass`].
+#[derive(Clone, Copy)]
+pub struct SurfacePorts {
+    targets: GBufferTargets,
+    depth: Port<Texture>,
+    layers: Opt<Value<Vec<Arc<Layer>>>>,
+}
+
+impl Ports for SurfacePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            targets: GBufferTargets::declare(io),
+            depth: io.draw("depth", gbuffer::DEPTH),
+            layers: io.payload(LAYERS),
+        }
+    }
+}
+
+pub(crate) struct SurfacePrograms {
+    pub layout: wgpu::BindGroupLayout,
+    /// One surface, and cubes.
+    pub pipelines: [wgpu::RenderPipeline; 2],
+    /// Their indices, and how many.
+    pub indices: [(wgpu::Buffer, u32); 2],
+}
+
+pub(crate) fn buffer_entry(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+    ty: wgpu::BufferBindingType,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+pub(crate) const READ: wgpu::BufferBindingType =
+    wgpu::BufferBindingType::Storage { read_only: true };
+
+impl SurfacePrograms {
+    pub(crate) fn build(device: &wgpu::Device, view: ViewDescription) -> Self {
+        use wgpu::util::DeviceExt;
+        let module = helio_core::shader::module_with(
+            device,
+            "loose ground surface",
+            helio_core::include_wgsl!("../shaders/loose_ground_surface.wgsl"),
+            &SURFACE_SNIPPETS,
+        );
+        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("loose ground surface"),
+            entries: &[
+                buffer_entry(0, both, READ),
+                buffer_entry(1, both, wgpu::BufferBindingType::Uniform),
+                buffer_entry(2, both, READ),
+                buffer_entry(3, both, READ),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("loose ground surface"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let clip = [(
+            helio_frame_api::view::CLIP_CONSTANT,
+            f64::from(u8::from(view.clipped)),
+        )];
+        let pipelines =
+            [("vs_smooth", "fs_smooth"), ("vs_cubes", "fs_cubes")].map(|(vertex, fragment)| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(vertex),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    // Seen from above; the ground is under it.
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(helio_core::depth::NEARER_EQUAL),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(fragment),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &clip,
+                            ..Default::default()
+                        },
+                        targets: &gbuffer::color_targets(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            });
+        let indices = [smooth_indices(), cube_indices()].map(|indices| {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("loose ground indices"),
+                contents: bytemuck::cast_slice(&indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            (buffer, indices.len() as u32)
+        });
+        Self {
+            layout,
+            pipelines,
+            indices,
+        }
+    }
+}
+
+/// Draws the layers near the eye into the G-buffer, over the ground.
+pub struct SurfacePass {
+    decls: Vec<PortDecl>,
+    io: SurfacePorts,
+    frame: SharedFrame,
+    view: ViewDescription,
+    reach: Reach,
+    programs: Option<Arc<Compiling<SurfacePrograms>>>,
+    groups: BTreeMap<u64, BindGroupSlot>,
+}
+
+impl SurfacePass {
+    pub(crate) fn new(frame: SharedFrame, view: ViewDescription, reach: Reach) -> Self {
+        let (decls, io) = SurfacePorts::declared(Vec::new());
+        Self {
+            decls,
+            io,
+            frame,
+            view,
+            reach,
+            programs: None,
+            groups: BTreeMap::new(),
+        }
+    }
+}
+
+impl RenderPass for SurfacePass {
+    fn name(&self) -> &'static str {
+        "LooseGround"
+    }
+
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+
+    fn needs_frame(&self) -> bool {
+        // Drawn as soon as it can be.
+        self.programs
+            .as_ref()
+            .is_some_and(|it| it.ready().is_none())
+    }
+
+    fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        let layers = ctx.try_value(self.io.layers);
+        let layers = layers.as_deref().map_or(&[][..], |layers| &layers[..]);
+        if !layers.is_empty() && self.programs.is_none() {
+            let view = self.view;
+            let key = ("loose ground surface", format!("{view:?}"));
+            self.programs = Some(Compiling::shared(
+                ctx.device,
+                key,
+                "loose ground surface",
+                move |device| SurfacePrograms::build(device, view),
+            ));
+        }
+        let mut frame = self.frame.lock();
+        frame.update(
+            (ctx.device, ctx.queue),
+            layers,
+            ctx.camera_data,
+            ctx.world_origin,
+            [ctx.width, ctx.height],
+            self.reach,
+        );
+        self.groups.retain(|id, _| frame.layers.contains_key(id));
+        Ok(())
+    }
+
+    fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        let frame = self.frame.lock();
+        if frame.layers.values().all(|layer| layer.count == 0) {
+            return Ok(());
+        }
+        let Some(programs) = self.programs.as_ref().and_then(|it| it.ready()) else {
+            return Ok(());
+        };
+        let camera = ctx.camera;
+        let views = self.io.targets.ports().map(|port| ctx.view(port));
+        let attachments = views.each_ref().map(|view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        });
+        let depth = ctx.view(self.io.depth);
+        let device = ctx.device;
+        let mut cmds = ctx.graphics_cmds();
+        let mut pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("loose ground"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        for (id, layer) in frame.layers.iter().filter(|(_, layer)| layer.count > 0) {
+            let group = self.groups.entry(*id).or_default().buffers(
+                device,
+                &programs.layout,
+                "loose ground surface",
+                &[camera, &layer.uniform, &layer.draws, &layer.samples],
+            );
+            let kind = usize::from(layer.cubes);
+            let (indices, count) = &programs.indices[kind];
+            pass.set_pipeline(&programs.pipelines[kind]);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(0..*count, 0, 0..layer.count);
+        }
+        Ok(())
+    }
+}
+
+/// The ports of [`CoverPass`].
+#[derive(Clone, Copy)]
+pub struct CoverPorts {
+    albedo: Port<Texture>,
+    orm: Port<Texture>,
+    depth: Port<Texture>,
+    normal: Port<Texture>,
+    extra: Port<Texture>,
+    velocity: Port<Texture>,
+}
+
+impl Ports for CoverPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            albedo: io.draw(gbuffer::ALBEDO.name, gbuffer::ALBEDO),
+            orm: io.draw(gbuffer::ORM.name, gbuffer::ORM),
+            depth: io.read("depth", gbuffer::DEPTH),
+            normal: io.read(gbuffer::NORMAL.name, gbuffer::NORMAL),
+            extra: io.read(gbuffer::EXTRA.name, gbuffer::EXTRA),
+            velocity: io.read(gbuffer::VELOCITY.name, gbuffer::VELOCITY),
+        }
+    }
+}
+
+pub(crate) struct CoverPrograms {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl CoverPrograms {
+    pub(crate) fn build(device: &wgpu::Device) -> Self {
+        let module = helio_core::shader::module_with(
+            device,
+            "loose ground cover",
+            helio_core::include_wgsl!("../shaders/loose_ground_cover.wgsl"),
+            &COVER_SNIPPETS,
+        );
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let mut entries = vec![
+            buffer_entry(0, fragment, READ),
+            buffer_entry(1, fragment, wgpu::BufferBindingType::Uniform),
+            buffer_entry(2, fragment, READ),
+            buffer_entry(3, fragment, READ),
+        ];
+        entries.extend((4..8).map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("loose ground cover"),
+            entries: &entries,
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("loose ground cover"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        // Colour and roughness over what is there; the rest is the surface's.
+        let target = |format, write_mask| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask,
+            })
+        };
+        let targets = [
+            target(
+                gbuffer::ALBEDO_FORMAT,
+                wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN | wgpu::ColorWrites::BLUE,
+            ),
+            target(
+                gbuffer::ORM_FORMAT,
+                wgpu::ColorWrites::GREEN | wgpu::ColorWrites::BLUE,
+            ),
+        ];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("loose ground cover"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { layout, pipeline }
+    }
+}
+
+/// Colours what is open to the sky.
+pub struct CoverPass {
+    decls: Vec<PortDecl>,
+    io: CoverPorts,
+    frame: SharedFrame,
+    programs: Option<Arc<Compiling<CoverPrograms>>>,
+    groups: BTreeMap<u64, BindGroupSlot>,
+}
+
+impl CoverPass {
+    pub(crate) fn new(frame: SharedFrame) -> Self {
+        let (decls, io) = CoverPorts::declared(Vec::new());
+        Self {
+            decls,
+            io,
+            frame,
+            programs: None,
+            groups: BTreeMap::new(),
+        }
+    }
+}
+
+impl RenderPass for CoverPass {
+    fn name(&self) -> &'static str {
+        "LooseGroundCover"
+    }
+
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+
+    fn needs_frame(&self) -> bool {
+        self.programs
+            .as_ref()
+            .is_some_and(|it| it.ready().is_none())
+    }
+
+    fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        let frame = self.frame.lock();
+        self.groups.retain(|id, _| frame.layers.contains_key(id));
+        if !frame.layers.is_empty() && self.programs.is_none() {
+            self.programs = Some(Compiling::shared(
+                ctx.device,
+                "loose ground cover",
+                "loose ground cover",
+                CoverPrograms::build,
+            ));
+        }
+        Ok(())
+    }
+
+    fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        let frame = self.frame.lock();
+        if frame.layers.is_empty() {
+            return Ok(());
+        }
+        let Some(programs) = self.programs.as_ref().and_then(|it| it.ready()) else {
+            return Ok(());
+        };
+        let (camera, device) = (ctx.camera, ctx.device);
+        let targets = [self.io.albedo, self.io.orm].map(|port| ctx.view(port));
+        let reads = [
+            self.io.depth,
+            self.io.normal,
+            self.io.extra,
+            self.io.velocity,
+        ]
+        .map(|port| ctx.view(port));
+        let attachments = targets.each_ref().map(|view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        });
+        let mut cmds = ctx.graphics_cmds();
+        let mut pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("loose ground cover"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&programs.pipeline);
+        for (id, layer) in &frame.layers {
+            let buffers = [camera, &layer.uniform, &layer.table, &layer.samples];
+            let buffers = buffers.map(|buffer| buffer.as_entire_binding());
+            let views = reads
+                .each_ref()
+                .map(|view| wgpu::BindingResource::TextureView(view));
+            let entries: Vec<_> = (0..)
+                .zip(buffers.into_iter().chain(views))
+                .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+                .collect();
+            let group = self.groups.entry(*id).or_default().get(
+                device,
+                &wgpu::BindGroupDescriptor {
+                    label: Some("loose ground cover"),
+                    layout: &programs.layout,
+                    entries: &entries,
+                },
+            );
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        Ok(())
+    }
+}

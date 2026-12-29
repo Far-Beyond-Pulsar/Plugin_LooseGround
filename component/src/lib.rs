@@ -7,6 +7,7 @@
 //! - [`place`]: where a cell of it is, on flat ground and round a planet.
 //! - [`site`]: what lies where nobody trod: the component's word over whatever
 //!   is solid there.
+//! - [`shown`]: both together around whoever looks, for what draws it.
 //!
 //! The ground itself is `loose_ground_sim`, which knows no engine. This crate
 //! registers nothing: the plugin's root crate does.
@@ -15,6 +16,8 @@ pub mod component;
 pub mod marks;
 pub mod place;
 pub mod settings;
+#[cfg(feature = "gpu")]
+pub mod shown;
 mod site;
 
 pub use component::{LooseGroundComponent, LooseSubstance};
