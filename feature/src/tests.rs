@@ -767,6 +767,119 @@ fn a_hole_lies_in_its_own_shadow() {
     }
 }
 
+/// Level snow on a planet does not lie in its own shadow, in the middle of a
+/// face and far to its side, whatever the height of the sun.
+#[test]
+fn level_snow_is_lit_all_round_a_planet() {
+    use glam::{DVec3, Vec3};
+    use helio_loose_ground_api::*;
+    use std::sync::Arc;
+
+    let Some((device, queue)) = gpu() else { return };
+    const RADIUS: f64 = 6_371_000.0;
+    let cell = 0.025 / RADIUS;
+    let sides = [DVec3::Y, DVec3::X, DVec3::Z];
+    let place = |cells: [f64; 2], over: f64| {
+        let [x, y] = cells.map(|n| (n * cell).tan());
+        (sides[0] + sides[1] * x + sides[2] * y).normalize() * (RADIUS + over)
+    };
+    let deep = (0.3 / UNIT) as i32;
+    let height = 147.0;
+    let top = Sample {
+        top: (height / UNIT) as i32 + deep,
+        lies: Sample::lies(deep, 0, 0),
+    };
+    for middle in [
+        [0, 0],
+        [40_000, -90_000],
+        [61_000_000, 183_000_000],
+        [-190_000_000, 170_000_000],
+    ] {
+        let patch = middle.map(|n: i32| n.div_euclid(64));
+        let keys = (0..9).map(|n| PatchKey {
+            level: 0,
+            face: 0,
+            at: [patch[0] + n % 3 - 1, patch[1] + n / 3 - 1],
+        });
+        let snow: Arc<Patch> = Arc::new((0..SAMPLES * SAMPLES).map(|_| top).collect());
+        let layer = Arc::new(Layer {
+            id: 1,
+            look: Look {
+                stuff: Stuff::Snow,
+                cubes: false,
+            },
+            ground: Ground::Round {
+                middle: DVec3::ZERO,
+                faces: [sides; 6],
+                radius: RADIUS,
+                cell,
+            },
+            cover: top.lies,
+            weather: None,
+            around: Arc::new(Around::default()),
+            space: 0,
+        });
+        layer
+            .around
+            .show(keys.map(|key| (key, snow.clone())).collect());
+        let at = |x: f64, y: f64, over: f64| {
+            let cells = [
+                f64::from(patch[0]) * 64.0 + x,
+                f64::from(patch[1]) * 64.0 + y,
+            ];
+            place(cells, height + 0.3 + over)
+        };
+        let origin = at(32.0, 32.0, 1.8);
+        let camera = helio_core::GpuCameraUniforms::new(
+            glam::Mat4::IDENTITY,
+            helio_core::depth::perspective(0.5, 1.0, 0.05),
+            Vec3::ZERO,
+            0.05,
+            1e4,
+            0,
+            [0.0; 2],
+            glam::Mat4::IDENTITY,
+        );
+        let mut frame = crate::frame::Frame::default();
+        let reach = crate::Reach::default();
+        let to = (&device, &queue);
+        frame.update(
+            to,
+            std::slice::from_ref(&layer),
+            &camera,
+            origin,
+            [64; 2],
+            reach,
+        );
+        let up = origin.normalize();
+        let along = up.any_orthonormal_vector();
+        let mut rays = Vec::new();
+        for n in 0..64 {
+            let from = at(
+                f64::from(n % 8) * 9.3 - 2.0,
+                f64::from(n / 8) * 8.7 + 1.0,
+                0.004,
+            );
+            for height in [0.2, 1.0, 8.0] {
+                for way in [along, -along, along.cross(up)] {
+                    let toward = (way + up * height).normalize();
+                    rays.push(((from - origin).as_vec3(), toward.as_vec3()));
+                }
+            }
+        }
+        let count = rays.len();
+        let met = traced(
+            &device,
+            &queue,
+            &frame.layers[&1],
+            RayClass::Occlusion,
+            rays,
+        );
+        let dark = met.iter().filter(|hit| hit.through()[0] < 0.5).count();
+        assert_eq!(dark, 0, "of {count} at {middle:?}");
+    }
+}
+
 /// What rays meet of a layer.
 fn traced(
     device: &wgpu::Device,
