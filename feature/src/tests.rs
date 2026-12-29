@@ -167,7 +167,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     for stuff in [Stuff::Snow, Stuff::Mud, Stuff::Sand] {
         let layer = Layer {
             id: 1,
-            look: Look { stuff, cubes: false },
+            look: Look {
+                stuff,
+                cubes: false,
+            },
             ground: Ground::Flat { cell: 0.025 },
             cover: 0,
             weather: Some(Climate {
@@ -214,7 +217,135 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             // 1/16 mm, and one step of a share.
             let same = left.iter().zip(right).zip([4, 1, 1]);
             for ((left, right), may) in same {
-                assert!(left.abs_diff(right) <= may, "{stuff:?} {land}: {left}, {right}");
+                assert!(
+                    left.abs_diff(right) <= may,
+                    "{stuff:?} {land}: {left}, {right}"
+                );
+            }
+        }
+    }
+}
+
+/// From near and from orbit, a place all round a planet has the land that is there.
+#[test]
+fn a_place_has_its_own_land() {
+    use glam::{DQuat, DVec3, Vec3, Vec4};
+    use helio_loose_ground_api::weather::{Climate, Weathered, LANDS};
+    use helio_loose_ground_api::{Around, Ground, Layer, Look, Stuff};
+
+    let Some((device, queue)) = gpu() else { return };
+    const RADIUS: f64 = 6_371_000.0;
+    let source = "//!use helio_prelude
+//!use loose_ground_place
+//!use loose_ground_look
+//!use loose_ground_weather
+@group(0) @binding(0) var<uniform> loose_layer: LooseLayer;
+@group(0) @binding(1) var<storage, read> loose_lands: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> found: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let places = u32(6 * LOOSE_LANDS * LOOSE_LANDS);
+    let spot = loose_spot(loose_lands[places + id.x].xyz);
+    let f = loose_layer.faces[spot.face];
+    let on = f.part + spot.cells;
+    let whole = floor(on);
+    let land = loose_land(spot.face, f.cell + vec2<i32>(whole), on - whole);
+    found[id.x] = vec4<f32>(land, loose_layer.high + spot.over);
+}";
+    let turn = DQuat::from_euler(glam::EulerRot::XYZ, 0.7, -1.9, 0.4);
+    let faces = [
+        [DVec3::X, DVec3::NEG_Z, DVec3::Y],
+        [DVec3::NEG_X, DVec3::Z, DVec3::Y],
+        [DVec3::Y, DVec3::X, DVec3::NEG_Z],
+        [DVec3::NEG_Y, DVec3::X, DVec3::Z],
+        [DVec3::Z, DVec3::X, DVec3::Y],
+        [DVec3::NEG_Z, DVec3::NEG_X, DVec3::Y],
+    ]
+    .map(|sides| sides.map(|side| turn * side));
+    // The land at a place is the way to it.
+    let step = std::f64::consts::FRAC_PI_2 / (LANDS - 1) as f64;
+    let middle = (LANDS / 2) as f64;
+    let lands = (0..6 * LANDS * LANDS).map(|index| {
+        let on = [index % LANDS, index / LANDS % LANDS];
+        let [a, b] = on.map(|n| ((n as f64 - middle) * step).tan());
+        let [out, x, y] = faces[index / (LANDS * LANDS)];
+        (out + x * a + y * b).normalize().as_vec3().extend(0.0)
+    });
+    let lands: Vec<Vec4> = lands.collect();
+    for up in [40_000.0, 7_180_000.0, 60_000_000.0] {
+        for way in [
+            DVec3::new(-0.6, 0.5, 0.62),
+            DVec3::X,
+            DVec3::new(-0.1, -1.0, 0.98),
+        ] {
+            let eye = way.normalize() * (RADIUS + up);
+            let layer = Layer {
+                id: 1,
+                look: Look {
+                    stuff: Stuff::Snow,
+                    cubes: false,
+                },
+                ground: Ground::Round {
+                    middle: DVec3::ZERO,
+                    faces,
+                    radius: RADIUS,
+                    cell: 0.025 / RADIUS,
+                },
+                cover: 0,
+                weather: Some(Climate {
+                    lapse: 0.0065,
+                    deep: 0.01,
+                    most: 1,
+                    near: Weathered::default(),
+                    lands: None,
+                }),
+                around: std::sync::Arc::new(Around::default()),
+                space: 0,
+            };
+            let row = crate::frame::GpuLayer::of(
+                &layer,
+                eye,
+                Vec3::ZERO,
+                crate::Reach::default(),
+                [64, 64],
+            );
+            // All of the planet that is seen from there, 900 m over 0.
+            let mut ways = Vec::new();
+            for x in -12..=12 {
+                for y in -12..=12 {
+                    for z in [-1.0, -0.4, 0.4, 1.0] {
+                        let way = DVec3::new(f64::from(x) / 12.0, f64::from(y) / 12.0, z);
+                        let way = way.normalize();
+                        if way.dot(eye) > RADIUS {
+                            ways.push(way);
+                        }
+                    }
+                }
+            }
+            let places = ways.iter().map(|way| {
+                let at = *way * (RADIUS + 900.0) - eye;
+                at.as_vec3().extend(0.0)
+            });
+            let input: Vec<Vec4> = lands.iter().copied().chain(places).collect();
+            if ways.is_empty() {
+                continue;
+            }
+            let snippets = [crate::pass::PLACE, crate::pass::LOOK, crate::pass::WEATHER];
+            let data = answers(
+                (&device, &queue),
+                (source, &snippets),
+                [bytemuck::bytes_of(&row), bytemuck::cast_slice(&input)],
+                ways.len() as u32,
+                16,
+            );
+            for (way, found) in ways.iter().zip(bytemuck::cast_slice::<u8, Vec4>(&data)) {
+                let off = found.truncate().as_dvec3().distance(*way);
+                assert!(off < 0.001, "{up} m up: {found} at {way}");
+                assert!(
+                    (found.w - 900.0).abs() < 20.0,
+                    "{up} m up: {} m high",
+                    found.w
+                );
             }
         }
     }

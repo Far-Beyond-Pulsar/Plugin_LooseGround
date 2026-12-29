@@ -154,7 +154,9 @@ fn loose_spot(at: vec3<f32>) -> LooseSpot {
         let t = vec2<f32>(f.a.w, f.b.w);
         // How much the tangents grow, without taking large numbers from each other.
         let more = (to.xy - t * to.z) / (f.up.w + to.z);
-        turn = loose_atan(more / (1.0 + t * (t + more)));
+        // From high up a place may be more than a right angle further round.
+        let grows = 1.0 + t * (t + more);
+        turn = select(atan2(more, grows), loose_atan(more / grows), grows > vec2<f32>(0.1));
     } else {
         turn = atan(whole.xy / whole.z);
     }
