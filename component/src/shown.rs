@@ -365,7 +365,7 @@ impl Shown {
                             face: key.face,
                             at: [x, y],
                         };
-                        tiles.extend(marks.tile(at).map(|tile| (at, tile.clone())));
+                        tiles.extend(marks.tile(at).map(|tile| (at, tile)));
                     }
                 }
             }

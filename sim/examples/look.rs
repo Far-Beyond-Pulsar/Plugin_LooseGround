@@ -13,7 +13,7 @@ struct Bumps {
 }
 
 impl Site for Bumps {
-    fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
+    fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) -> bool {
         let tall = self.of.depth(Cell {
             amount: 6_400,
             ..Cell::default()
@@ -28,6 +28,7 @@ impl Site for Bumps {
             cell.amount = (i64::from(self.deep * MM) * 6_400 / i64::from(tall)) as u16;
             cell.wet = self.wet;
         }
+        true
     }
 }
 

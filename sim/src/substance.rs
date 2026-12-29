@@ -56,6 +56,35 @@ impl Substance {
         (u32::from(cell.amount) * self.swell_at(cell.firm) / 256) as i32
     }
 
+    /// How far something that presses with `pascals` sinks into `cell`, in 1/64 mm: what
+    /// [`Field::press`](crate::Field::press) does, where it lies the same all around.
+    pub fn sinks(&self, cell: Cell, pascals: u64) -> i32 {
+        let deep = self.depth(cell);
+        let holds = |sunk: i32| {
+            let gives = i64::from(sunk) * i64::from(256 - self.yields.min(256)) / 256;
+            let firm = self.firm_for(cell.amount, cell.firm, deep - gives as i32);
+            self.bears(self.holds_at(firm), cell.wet, sunk) >= pascals
+        };
+        let (mut low, mut high) = (0, deep);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if holds(middle) {
+                high = middle
+            } else {
+                low = middle + 1
+            }
+        }
+        low
+    }
+
+    /// The weight it holds, in pascals, with something `sunk` into it, where it holds `dry` dry and
+    /// with nothing in it.
+    fn bears(&self, dry: u64, wet: u8, sunk: i32) -> u64 {
+        let soft = u64::from(self.softens.min(255)) * u64::from(wet) / 255;
+        let soaked = (dry * (256 - soft)) >> 8;
+        (soaked * (256 + u64::from(self.deepens) * sunk.max(0) as u64 / 640)) >> 8
+    }
+
     /// The least firm that `amount` of it can lie `depth` deep or less, and no less than `firm`.
     pub(crate) fn firm_for(&self, amount: u16, firm: u8, depth: i32) -> u8 {
         let range = self.swell.max(256) - 256;
@@ -125,8 +154,6 @@ impl Table {
 
     /// The weight it holds, in pascals, with something `sunk` (1/64 mm) into it.
     pub fn bears(&self, firm: u8, wet: u8, sunk: i32) -> u64 {
-        let soft = u64::from(self.of.softens.min(255)) * u64::from(wet) / 255;
-        let soaked = (self.holds[usize::from(firm)] * (256 - soft)) >> 8;
-        (soaked * (256 + u64::from(self.of.deepens) * sunk.max(0) as u64 / 640)) >> 8
+        self.of.bears(self.holds[usize::from(firm)], wet, sunk)
     }
 }

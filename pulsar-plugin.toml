@@ -7,7 +7,7 @@ name = "Loose Ground"
 description = "Snow, mud and sand on the ground of a level or a planet, that keep the footprints and tracks of what goes over them"
 enabled_by_default = true
 provides = [
-  { id = "pulsar.loose_ground.classes", kind = "class", members = ["LooseGroundComponent"], version = 1 },
+  { id = "pulsar.loose_ground.classes", kind = "class", members = ["LooseGroundComponent", "LooseGroundMarksComponent"], version = 1 },
 ]
 requires = []
 

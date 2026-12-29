@@ -6,7 +6,7 @@
 //! that lies still and that nobody treads on has no job, and costs one look at
 //! the list of treads.
 //!
-//! Readers get tiles that never change under them ([`Marks::tiles`]), and what
+//! Readers get tiles that never change under them ([`Marks::tile`]), and what
 //! changed since they last asked ([`Marks::changes`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,15 +14,17 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3, EulerRot, Vec3};
 use loose_ground_sim::{Cell, Field, MM, PLACE, SIDE, Sole, Tile, TileKey};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_scene_model::{TransformValue, attachments};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::{ChangeLog, Everything, PlacedSource, Placement, Region, SolidSource};
+use pulsar_treads::soft::{Soft, SoftGround};
 use pulsar_treads::{Kind, Tread};
 use pulsar_world_registry::systems::SystemContext;
 
-use crate::component::LooseGroundComponent;
+use crate::component::{LooseGroundComponent, LooseSubstance};
+use crate::kept::{self, Kept, Stamp};
 use crate::place::{CELL, Place, tile_of};
 use crate::settings;
 use crate::site::{Bounds, Ground};
@@ -59,6 +61,7 @@ impl Everything for Changed {
 /// What a layer is made of and lies on. Another one starts without marks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Recipe {
+    pub kind: LooseSubstance,
     pub substance: loose_ground_sim::Substance,
     pub cover: Cell,
     pub bounds: Option<Bounds>,
@@ -74,6 +77,7 @@ impl Recipe {
             }
         });
         Self {
+            kind: layer.substance,
             substance: layer.substance.numbers(),
             cover: layer.cover(),
             bounds,
@@ -99,18 +103,23 @@ impl Recipe {
             of: self.substance,
             cover: self.cover,
             bounds: self.bounds,
-            unknown: Mutex::default(),
         }
     }
 }
+
+pub(crate) type Tiles = BTreeMap<TileKey, Arc<Tile>>;
 
 /// The marks in a layer of loose ground.
 #[derive(Default)]
 pub struct Marks {
     recipe: Option<Recipe>,
     place: Option<Place>,
-    tiles: BTreeMap<TileKey, Arc<Tile>>,
+    /// Every tile that has a mark. Who walks on them reads them on a thread of its own
+    /// ([`Trodden`]).
+    tiles: Arc<RwLock<Tiles>>,
     changes: ChangeLog<Changed>,
+    /// What a saved game has of it, until it is known where it lies.
+    kept: Vec<Kept>,
     /// Where the reading of the world's treads is.
     seen: u64,
     waiting: Vec<Tread>,
@@ -150,19 +159,124 @@ pub struct Lies {
     pub wetness: f32,
 }
 
+/// The marks as who walks on them reads them.
+pub struct Trodden {
+    place: Place,
+    recipe: Recipe,
+    tiles: Arc<RwLock<Tiles>>,
+}
+
+impl Trodden {
+    /// The cell at `world`, and how high `world` is over that, in metres,
+    /// where there is a tile.
+    fn cell(&self, world: DVec3) -> Option<(Cell, f64)> {
+        let spot = self.place.spot(world);
+        let cell = spot.place.map(|p| p.div_euclid(PLACE) as i32);
+        let (key, index) = tile_of(spot.face, cell);
+        let tiles = self.tiles.read();
+        let tile = tiles.get(&key)?;
+        let ground = f64::from(tile.ground[index]) / f64::from(METRE);
+        Some((tile.cells[index], spot.height - ground))
+    }
+}
+
+impl SoftGround for Trodden {
+    fn at(&self, place: DVec3, pascals: f32) -> Option<Soft> {
+        if self.recipe.bounds.is_some_and(|bounds| !bounds.has(place)) {
+            return Some(Soft::default());
+        }
+        let (cell, over) = self.cell(place)?;
+        let of = &self.recipe.substance;
+        let depth = of.depth(cell) as f32 / METRE;
+        if over < -ON_IT || over > f64::from(depth) + ON_IT {
+            return Some(Soft::default());
+        }
+        let wet = f32::from(cell.wet) / 255.0;
+        let covers = depth > GRIPS * 0.5;
+        let surface = if covers {
+            self.recipe.kind.surface()
+        } else {
+            ""
+        };
+        Some(Soft {
+            depth,
+            sinks: of.sinks(cell, pascals.max(0.0) as u64) as f32 / METRE,
+            wet,
+            surface,
+            // The last of it lets the ground through.
+            grip: 1.0 + (self.recipe.kind.grip(wet) - 1.0) * (depth / GRIPS).min(1.0),
+        })
+    }
+}
+
+/// Less than this over the ground, in metres, and a tire holds on that too.
+const GRIPS: f32 = 0.02;
+
+/// The scene's loose ground, for whoever walks on it.
+pub fn soft(world: &World, grounds: &mut Vec<Arc<dyn SoftGround>>) {
+    let trodden = world
+        .query::<&Marks>()
+        .filter_map(|(_, marks)| marks.trodden());
+    grounds.extend(trodden.map(|trodden| Arc::new(trodden) as Arc<dyn SoftGround>));
+}
+
+/// A metre in the sizes of the ground.
+const METRE: f32 = (1000 * MM) as f32;
+
 impl Marks {
     /// The ground these are in, once somebody trod on it.
     pub fn place(&self) -> Option<&Place> {
         self.place.as_ref()
     }
 
-    /// Every tile that has a mark.
-    pub fn tiles(&self) -> impl Iterator<Item = (TileKey, &Arc<Tile>)> {
-        self.tiles.iter().map(|(key, tile)| (*key, tile))
+    /// How many tiles have a mark.
+    pub fn count(&self) -> usize {
+        self.tiles.read().len()
     }
 
-    pub fn tile(&self, key: TileKey) -> Option<&Arc<Tile>> {
-        self.tiles.get(&key)
+    pub fn tile(&self, key: TileKey) -> Option<Arc<Tile>> {
+        self.tiles.read().get(&key).cloned()
+    }
+
+    pub(crate) fn all(&self) -> Tiles {
+        self.tiles.read().clone()
+    }
+
+    /// What it is that these are marks in. `None` before that is known, and
+    /// while those of a saved game wait for it.
+    pub(crate) fn stamp(&self) -> Option<Stamp> {
+        let waits = !self.kept.is_empty() && self.count() == 0;
+        (!waits).then_some(())?;
+        Some(stamp(&self.recipe?, &self.place?))
+    }
+
+    /// Has the marks of a saved game, if they are of what is there now.
+    fn remember(&mut self, recipe: &Recipe, place: &Place) {
+        let now = stamp(recipe, place);
+        let (own, others): (Vec<_>, _) =
+            (self.kept.drain(..)).partition(|kept| kept.is_right_for(&now));
+        self.kept = others;
+        if own.is_empty() {
+            return;
+        }
+        let mut field = Field::new(recipe.substance);
+        let mut tiles = self.tiles.write();
+        for (key, tile) in own.iter().flat_map(Kept::tiles) {
+            field.put(key, tile.clone());
+            tiles.insert(key, tile.clone());
+        }
+        // Whoever reads them starts over anyway.
+        field.take_changed();
+        self.work = Some(Work::new(field));
+    }
+
+    /// The marks for whoever walks on them.
+    pub fn trodden(&self) -> Option<Trodden> {
+        Some(Trodden {
+            place: self.place?,
+            recipe: self.recipe?,
+            tiles: self.tiles.clone(),
+        })
     }
 
     /// Adds what changed since `cursor`, and gives the one to ask with next.
@@ -174,13 +288,10 @@ impl Marks {
     /// What lies at `world`, where there are marks; elsewhere it is what the
     /// component says.
     pub fn at(&self, world: DVec3) -> Option<Lies> {
-        let spot = self.place?.spot(world);
-        let cell = spot.place.map(|p| p.div_euclid(PLACE) as i32);
-        let (key, index) = tile_of(spot.face, cell);
-        let cell = self.tiles.get(&key)?.cells[index];
+        let (cell, _) = self.trodden()?.cell(world)?;
         let depth = self.recipe?.substance.depth(cell);
         Some(Lies {
-            depth: depth as f32 / (1000 * MM) as f32,
+            depth: depth as f32 / METRE,
             firmness: f32::from(cell.firm) / 255.0,
             wetness: f32::from(cell.wet) / 255.0,
         })
@@ -201,10 +312,11 @@ impl Marks {
         };
         self.back = None;
         self.work = Some(done.work);
+        let mut tiles = self.tiles.write();
         for (key, tile) in done.tiles {
             match tile {
-                Some(tile) => _ = self.tiles.insert(key, tile),
-                None => _ = self.tiles.remove(&key),
+                Some(tile) => _ = tiles.insert(key, tile),
+                None => _ = tiles.remove(&key),
             }
             self.changes.push(Changed::Tile(key));
         }
@@ -212,7 +324,8 @@ impl Marks {
 
     /// Starts over.
     fn reset(&mut self, recipe: Recipe, place: Place) {
-        self.tiles.clear();
+        // Who still reads the old ones keeps them.
+        self.tiles = Arc::default();
         self.changes.push(Changed::All);
         self.work = None;
         self.back = None;
@@ -236,6 +349,7 @@ impl Marks {
         let same = self.recipe == Some(recipe);
         if !same || !self.place.is_some_and(|own| own.same_ground(&place)) {
             self.reset(recipe, place);
+            self.remember(&recipe, &place);
         }
         self.place = Some(place);
         self.take();
@@ -243,23 +357,20 @@ impl Marks {
         let over = self.waiting.len().saturating_sub(WAITING);
         self.waiting.drain(..over);
         self.owed = (self.owed + delta_seconds.max(0.0) * SLIDES).min(SLIDES_AT_ONCE as f32);
-        if self.waiting.is_empty() && self.tiles.is_empty() || self.back.is_some() {
+        let untrodden = self.tiles.read().is_empty();
+        if self.waiting.is_empty() && untrodden || self.back.is_some() {
             return;
         }
         self.read.read(&place, own, sources, &mut self.dug);
-        if self.tiles.is_empty() {
+        if untrodden {
             // Nobody trod anywhere: the ground is read when somebody does.
             self.dug.clear();
         }
         if self.rests() {
             return;
         }
-        let work = self.work.take().unwrap_or_else(|| Work {
-            field: Field::new(recipe.substance),
-            changed: BTreeMap::new(),
-            run: 0,
-            stale: BTreeSet::new(),
-        });
+        let work = self.work.take();
+        let work = work.unwrap_or_else(|| Work::new(Field::new(recipe.substance)));
         let ground = recipe.ground(place, own, sources);
         let run = Run {
             ground,
@@ -275,6 +386,15 @@ impl Marks {
             let done = run.go(work);
             *back.lock() = Some(done);
         });
+    }
+}
+
+fn stamp(recipe: &Recipe, place: &Place) -> Stamp {
+    let Cell { amount, firm, wet } = recipe.cover;
+    Stamp {
+        substance: recipe.kind,
+        cover: [amount, firm.into(), wet.into()],
+        round: place.round_cells(),
     }
 }
 
@@ -327,6 +447,15 @@ fn around(at: &Placement, region: &Region) -> Region {
 }
 
 impl Work {
+    fn new(field: Field) -> Self {
+        Self {
+            field,
+            changed: BTreeMap::new(),
+            run: 0,
+            stale: BTreeSet::new(),
+        }
+    }
+
     fn rests(&self) -> bool {
         self.field.rests() && self.stale.is_empty()
     }
@@ -354,10 +483,7 @@ impl Run {
                 break;
             }
         }
-        // What was laid before its ground was there is laid again by the next to tread there.
-        for tile in self.ground.unknown.lock().iter() {
-            work.field.forget(*tile);
-        }
+        work.field.forget_guesses();
         let changed = work.field.take_changed();
         for key in &changed {
             work.changed.insert(*key, work.run);
@@ -523,6 +649,7 @@ pub fn update(ctx: &mut SystemContext<'_>) {
         if world.get::<Marks>(instance).is_none() {
             let marks = Marks {
                 seen: end,
+                kept: kept::found(world, instance),
                 ..Marks::default()
             };
             world.insert(instance, marks);

@@ -38,6 +38,7 @@ helio-pass-loose-ground = { workspace = true, optional = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_settings = { workspace = true }
+pulsar_treads = { workspace = true }
 pulsar_world_registry = { workspace = true }
 
 [dev-dependencies]
@@ -48,7 +49,7 @@ pulsar_events = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_scene_model = { workspace = true }
 pulsar_solids = { workspace = true }
-pulsar_treads = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

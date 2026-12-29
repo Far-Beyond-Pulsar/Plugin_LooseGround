@@ -8,8 +8,9 @@ use crate::substance::{Substance, Table};
 
 /// The ground as nobody has touched it.
 pub trait Site {
-    /// Fills in how high the solid ground of `tile` is (1/64 mm) and what lies on it.
-    fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]);
+    /// Fills in how high the solid ground of `tile` is (1/64 mm) and what lies on it. False while
+    /// that is not known: it is a guess then.
+    fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) -> bool;
 }
 
 /// Loose ground of one substance.
@@ -20,6 +21,8 @@ pub struct Field {
     pub(crate) awake: BTreeMap<TileKey, Part>,
     /// Those that changed since [`Self::take_changed`].
     pub(crate) changed: BTreeSet<TileKey>,
+    /// Those laid by a guess.
+    guessed: BTreeSet<TileKey>,
 }
 
 impl Field {
@@ -29,6 +32,7 @@ impl Field {
             tiles: BTreeMap::new(),
             awake: BTreeMap::new(),
             changed: BTreeSet::new(),
+            guessed: BTreeSet::new(),
         }
     }
 
@@ -57,13 +61,15 @@ impl Field {
     }
 
     /// Reads the solid ground under `tile` again: something dug or built there. What lies on
-    /// it stays, and slides if it now stands too steep.
+    /// it stays, and slides if it now stands too steep. While the site does not know, all stays.
     pub fn ground_changed(&mut self, tile: TileKey, site: &dyn Site) {
         let Some(own) = self.tiles.get_mut(&tile) else {
             return;
         };
         let mut new = Tile::new();
-        site.lay(tile, &mut new.ground, &mut new.cells);
+        if !site.lay(tile, &mut new.ground, &mut new.cells) {
+            return;
+        }
         for (index, new) in new.ground.iter().enumerate() {
             if own.ground[index] != *new {
                 Arc::make_mut(own).ground[index] = *new;
@@ -81,6 +87,22 @@ impl Field {
         }
     }
 
+    /// Lets go of the tiles that were laid before the site knew their ground: the next to tread
+    /// there lays them again.
+    pub fn forget_guesses(&mut self) {
+        for tile in std::mem::take(&mut self.guessed) {
+            self.forget(tile);
+        }
+    }
+
+    /// Has `tile` as it was once, lying still.
+    pub fn put(&mut self, key: TileKey, tile: Arc<Tile>) {
+        self.awake.remove(&key);
+        self.guessed.remove(&key);
+        self.tiles.insert(key, tile);
+        self.changed.insert(key);
+    }
+
     /// How high the solid ground at `place` is (1/64 mm), and what lies on it. Lays the tile if
     /// nobody was there yet.
     pub fn look(&mut self, face: u8, place: [i64; 2], site: &dyn Site) -> (i32, Cell) {
@@ -93,7 +115,9 @@ impl Field {
     pub(crate) fn laid(&mut self, key: TileKey, site: &dyn Site) -> &Tile {
         self.tiles.entry(key).or_insert_with(|| {
             let mut tile = Tile::new();
-            site.lay(key, &mut tile.ground, &mut tile.cells);
+            if !site.lay(key, &mut tile.ground, &mut tile.cells) {
+                self.guessed.insert(key);
+            }
             Arc::new(tile)
         })
     }

@@ -4,6 +4,7 @@
 //!   level or of a planet, and how deep.
 //! - [`marks`]: what feet and wheels did to it. They are worked out beside the
 //!   game, and anybody may read them.
+//! - [`kept`]: what of them a saved game has.
 //! - [`place`]: where a cell of it is, on flat ground and round a planet.
 //! - [`site`]: what lies where nobody trod: the component's word over whatever
 //!   is solid there.
@@ -13,6 +14,7 @@
 //! registers nothing: the plugin's root crate does.
 
 pub mod component;
+pub mod kept;
 pub mod marks;
 pub mod place;
 pub mod settings;
@@ -21,4 +23,5 @@ pub mod shown;
 mod site;
 
 pub use component::{LooseGroundComponent, LooseSubstance};
+pub use kept::LooseGroundMarksComponent;
 pub use marks::Marks;

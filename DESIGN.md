@@ -82,7 +82,7 @@ Both looks are made with the first picture (step 4) and shown side by side.
 
 1. The numbers alone: a crate without the engine (cells, press, slide, rest) with tests: nothing is lost, the order does not matter, a slope ends at its angle, a footprint has its rim. Speed for 1,000 feet a step.
 2. `pulsar_treads` with character and vehicles; footstep sounds move to it.
-3. The component and its rule (what, how deep, where), tiles, the limit. As built: `README.md`. Open: saving, and the character that sinks and slows.
+3. The component and its rule (what, how deep, where), tiles, the limit, saving, the character that is slowed (`pulsar_treads::soft`). As built: `README.md`.
 4. The near surface and the far cover. As built: `README.md`, "How it is drawn". Open: an example level (a snow field, a mud track, a beach).
 5. Wheels: grip, drag, ruts.
 6. Weather (row 9), with the weather thread's accounts.

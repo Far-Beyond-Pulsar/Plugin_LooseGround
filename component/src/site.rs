@@ -1,11 +1,9 @@
 //! What lies where nobody trod: the component's word over whatever is solid.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::DVec3;
 use loose_ground_sim::{Cell, MM, SIDE, Site, Substance, TileKey};
-use parking_lot::Mutex;
 use pulsar_solids::round::RoundArea;
 use pulsar_solids::{ColumnArea, Placement, SolidColumns, SolidSource};
 
@@ -21,6 +19,12 @@ pub(crate) struct Bounds {
     pub half: DVec3,
 }
 
+impl Bounds {
+    pub fn has(&self, place: DVec3) -> bool {
+        self.at.to_local(place).abs().cmple(self.half).all()
+    }
+}
+
 /// The ground a layer lies on, as it is during one run.
 pub(crate) struct Ground {
     pub place: Place,
@@ -30,8 +34,6 @@ pub(crate) struct Ground {
     pub of: Substance,
     pub cover: Cell,
     pub bounds: Option<Bounds>,
-    /// Tiles whose ground is still loading.
-    pub unknown: Mutex<BTreeSet<TileKey>>,
 }
 
 /// A square of cells on a face. From afar each stands for `1 << level` of them
@@ -92,10 +94,8 @@ impl Ground {
     }
 
     fn within(&self, face: u8, cell: [f64; 2], over: f64) -> bool {
-        self.bounds.is_none_or(|bounds| {
-            let local = bounds.at.to_local(self.place.above(face, cell, over));
-            local.abs().cmple(bounds.half).all()
-        })
+        let place = || self.place.above(face, cell, over);
+        self.bounds.is_none_or(|bounds| bounds.has(place()))
     }
 
     /// How high the solid ground is in a square, and what lies on it where
@@ -139,7 +139,7 @@ impl Ground {
 }
 
 impl Site for Ground {
-    fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
+    fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) -> bool {
         profiling::profile_scope!("LooseGround::Lay");
         let square = Square {
             face: tile.face,
@@ -147,8 +147,6 @@ impl Site for Ground {
             first: tile.at.map(|n| i64::from(n) * SIDE as i64),
             side: SIDE,
         };
-        if !self.untrodden(&square, ground, cells) {
-            self.unknown.lock().insert(tile);
-        }
+        self.untrodden(&square, ground, cells)
     }
 }

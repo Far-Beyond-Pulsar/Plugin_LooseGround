@@ -81,6 +81,14 @@ impl Place {
         }
     }
 
+    /// How many cells are along a quarter of it. 0 on flat ground, which goes on.
+    pub fn round_cells(&self) -> u64 {
+        match self {
+            Self::Flat => 0,
+            Self::Round { cell, .. } => (FRAC_PI_2 / cell).round() as u64,
+        }
+    }
+
     pub fn spot(&self, world: DVec3) -> Spot {
         let whole = |cells: f64| (cells * PLACE as f64).round() as i64;
         match self {

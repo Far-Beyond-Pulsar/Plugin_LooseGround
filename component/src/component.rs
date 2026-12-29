@@ -16,6 +16,25 @@ pub enum LooseSubstance {
 }
 
 impl LooseSubstance {
+    /// What physics materials, tires and sounds call it.
+    pub fn surface(self) -> &'static str {
+        match self {
+            Self::Snow => "snow",
+            Self::Mud => "mud",
+            Self::Sand => "sand",
+        }
+    }
+
+    /// What a tire holds in it, as a share of what it does on a dry road: about 0.3 of its load in
+    /// snow, 0.5 in mud and down to 0.25 in soaked mud, 0.55 in dry sand and more in damp.
+    pub fn grip(self, wet: f32) -> f32 {
+        match self {
+            Self::Snow => 0.33,
+            Self::Mud => 0.55 - 0.28 * wet,
+            Self::Sand => 0.6 + 0.15 * wet,
+        }
+    }
+
     pub fn numbers(self) -> Substance {
         match self {
             Self::Snow => Substance::SNOW,

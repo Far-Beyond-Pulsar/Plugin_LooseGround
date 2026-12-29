@@ -11,7 +11,7 @@ struct Flat {
 }
 
 impl Site for Flat {
-    fn lay(&self, _: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
+    fn lay(&self, _: TileKey, ground: &mut [i32], cells: &mut [Cell]) -> bool {
         ground.fill(0);
         // How much lies `deep`: the depth of 64 units tells how tall each is.
         let tall = self.of.depth(Cell {
@@ -25,6 +25,7 @@ impl Site for Flat {
             firm: self.firm,
             wet: self.wet,
         });
+        true
     }
 }
 
@@ -150,6 +151,41 @@ fn a_boot_sinks_as_far_as_it_should() {
     }
 }
 
+/// What is told to who asks before treading is what treading there does, where whole cells are under
+/// the sole.
+#[test]
+fn it_says_how_deep_a_sole_will_sink() {
+    for (kind, (name, ..)) in KINDS.into_iter().enumerate() {
+        let site = site(kind);
+        let mut fresh = [Cell::default()];
+        site.lay(
+            TileKey {
+                face: 0,
+                at: [0; 2],
+            },
+            &mut [0],
+            &mut fresh,
+        );
+        for load in [20u64, 200, 2_000] {
+            // 40 x 40 cm.
+            let tread = Tread {
+                sole: Sole::Square {
+                    half: [metres(0.2); 2],
+                },
+                load,
+                ..boot([0.8, 0.8])
+            };
+            let mut field = Field::new(site.of);
+            let sunk = field.press(&tread, &site).deep;
+            let said = site.of.sinks(fresh[0], load * 100 / 16);
+            assert!(
+                (said - sunk).abs() <= MM,
+                "{name} under {load} N: {said}, {sunk}"
+            );
+        }
+    }
+}
+
 /// Twice the weight never sinks less.
 #[test]
 fn more_weight_sinks_deeper() {
@@ -215,7 +251,7 @@ fn a_push_sends_it_that_way() {
 fn a_heap_rests_at_its_own_angle() {
     struct Heap;
     impl Site for Heap {
-        fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
+        fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) -> bool {
             ground.fill(0);
             if tile.at == [0, 0] {
                 for y in 28..36 {
@@ -224,6 +260,7 @@ fn a_heap_rests_at_its_own_angle() {
                     }
                 }
             }
+            true
         }
     }
     let of = Substance::SAND;
@@ -285,7 +322,7 @@ struct Blocks {
 }
 
 impl Site for Blocks {
-    fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
+    fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) -> bool {
         let margin = self.of.margin(self.cover, 1);
         let wide = SIDE + 2 * margin;
         let side = SIDE as i32;
@@ -305,6 +342,7 @@ impl Site for Blocks {
         }
         let lies = vec![true; around.len()];
         self.of.lie(self.cover, 1, &around, &lies, margin, cells);
+        true
     }
 }
 
@@ -335,9 +373,10 @@ fn it_is_laid_at_rest() {
         }
         struct Moved<'a>(&'a Blocks);
         impl Site for Moved<'_> {
-            fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) {
-                self.0.lay(tile, ground, cells);
+            fn lay(&self, tile: TileKey, ground: &mut [i32], cells: &mut [Cell]) -> bool {
+                let known = self.0.lay(tile, ground, cells);
                 ground.iter_mut().for_each(|ground| *ground += 1);
+                known
             }
         }
         let before = all(&field);
@@ -442,4 +481,74 @@ fn a_track_is_even_along() {
         let off = high - low;
         assert!(off <= 5 * MM, "{name}: {} mm uneven", off / MM);
     }
+}
+
+/// Ground that is not known yet: who treads there gets a guess that is not kept, and a mark that
+/// was there stays.
+#[test]
+fn a_mark_waits_for_its_ground() {
+    struct Loading;
+    impl Site for Loading {
+        fn lay(&self, _: TileKey, ground: &mut [i32], _: &mut [Cell]) -> bool {
+            ground.fill(i32::MIN / 2);
+            false
+        }
+    }
+    let site = site(0);
+    let mut field = Field::new(site.of);
+    field.press(&boot([0.8, 0.8]), &site);
+    let marks: Vec<_> = field
+        .tiles()
+        .map(|(key, tile)| (key, tile.clone()))
+        .collect();
+    field.press(&boot([8.0, 8.0]), &Loading);
+    for (key, _) in &marks {
+        field.ground_changed(*key, &Loading);
+    }
+    field.forget_guesses();
+    let left: Vec<_> = field
+        .tiles()
+        .map(|(key, tile)| (key, tile.clone()))
+        .collect();
+    assert!(left == marks);
+}
+
+/// A tile comes back as it was, from few bytes, and what is no tile is told apart.
+#[test]
+fn a_tile_is_written_and_read() {
+    let of = Substance::SNOW;
+    let site = Blocks {
+        of,
+        cover: Cell {
+            amount: of.amount_for(300 * MM, 0),
+            ..Cell::default()
+        },
+    };
+    let mut field = Field::new(of);
+    for step in 0..8 {
+        field.press(&boot([0.4 + 0.6 * f64::from(step), 0.8]), &site);
+    }
+    while field.settle(&site) {}
+    let mut bytes = Vec::new();
+    for (_, tile) in field.tiles() {
+        tile.write(&mut bytes);
+    }
+    let each = bytes.len() / field.tiles().count();
+    assert!(each < 8_000, "{each} bytes a tile of 32 KB");
+    let mut from = &bytes[..];
+    let mut again = Field::new(of);
+    for (key, tile) in field.tiles() {
+        let read = Tile::read(&mut from).unwrap();
+        assert!(read == **tile);
+        again.put(key, read.into());
+    }
+    assert!(from.is_empty() && again.rests());
+    for end in [0, 1, bytes.len() / 3] {
+        let mut from = &bytes[..end];
+        while Tile::read(&mut from).is_some() {}
+    }
+    assert!(
+        Tile::read(&mut &[0u8, 0xff, 0xff, 0x7f][..]).is_none(),
+        "too many cells"
+    );
 }

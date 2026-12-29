@@ -3,8 +3,9 @@
 Mud, snow and sand for Pulsar (`pulsar.loose_ground`): one layer of loose stuff on whatever is solid, that feet and
 wheels press, that slides where it stands too steep, and that wind and water will carry.
 
-**State:** the ground keeps marks, on level ground and all the way round a planet, and shows them. They are not saved
-yet, and nothing slows down in them. The plan is in `DESIGN.md`.
+**State:** the ground keeps marks, on level ground and all the way round a planet, and shows them. Who walks
+in it is slowed down by how deep it sinks. A saved game has the
+marks. The plan is in `DESIGN.md`.
 
 ## In a level
 
@@ -25,15 +26,21 @@ Add a `LooseGroundComponent`:
 
 It lies on the highest thing at each place: on a roof, and not under it. It fills hollows and steps that are lower than
 it is deep, and there is less of it where the ground is too steep to hold it. Characters with a controller and vehicles
-leave marks by themselves, through `pulsar_treads`. **Project Settings > Loose Ground** limits the memory of the marks;
+leave marks by themselves, through `pulsar_treads`, and characters go slower the deeper they sink: where somebody trod
+before, it is firm and they do not. **Project Settings > Loose Ground** limits the memory of the marks;
 beyond it the oldest fill up again.
+
+A saved game, and a server that keeps its world, have the marks in objects of the plugin's own under the layer's object
+(`LooseGroundMarksComponent`, one for 25.6 x 25.6 m). Only those that changed are written again. Marks are of what lay
+there: once the level has another substance or depth there, they are gone. What still slid as it was saved stays where it
+was until somebody treads there.
 
 ## The crates
 
 | Crate | What |
 |---|---|
 | `sim/` (`loose_ground_sim`) | the ground itself: cells of 2.5 cm in whole numbers, pressed, sliding, at rest. No engine, no dependency |
-| `component/` (`loose_ground_component`) | the component, where a cell is on flat ground and on a planet (`place`), what lies where nobody trod (`site`), the runs beside the game (`marks`), and what lies around who looks (`shown`) |
+| `component/` (`loose_ground_component`) | the component, where a cell is on flat ground and on a planet (`place`), what lies where nobody trod (`site`), the runs beside the game (`marks`), what a saved game has of them (`kept`), and what lies around who looks (`shown`) |
 | `api/` (`helio-loose-ground-api`) | what the scene tells a renderer: the layers, and patches of samples around the eye in levels, each twice as coarse as the one before |
 | `feature/` (`helio-pass-loose-ground`) | draws them: a surface near the eye, and a cover over everything that is open to the sky |
 | `.` (`loose_ground_plugin`) | the root: registers the component, its systems, its settings and, with the feature `gpu`, what draws it |

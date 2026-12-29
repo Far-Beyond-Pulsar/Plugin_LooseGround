@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use glam::{DQuat, DVec3, EulerRot, Vec3};
 use loose_ground_component::place::Place;
-use loose_ground_component::{LooseGroundComponent, LooseSubstance, Marks};
+use loose_ground_component::{
+    LooseGroundComponent, LooseGroundMarksComponent, LooseSubstance, Marks, kept,
+};
 // Links the plugin's descriptor and `build`.
 use loose_ground_plugin as _;
 use pulsar_events::EventHub;
@@ -19,8 +21,10 @@ use pulsar_solids::{
     ChangeLog, ColumnArea, Owner, PlacedSource, Placement, Region, SolidColumns, SolidSource,
     SolidsRegistration,
 };
+use pulsar_treads::soft::SoftGrounds;
 use pulsar_treads::{Kind, Tread};
 use pulsar_world_registry::ComponentRuntimeState;
+use pulsar_world_registry::attach_value;
 use pulsar_world_registry::systems::SystemContext;
 
 const EARTH: f64 = 6_371_000.0;
@@ -117,26 +121,33 @@ struct Level {
 
 impl Level {
     fn new(layer: LooseGroundComponent, ball: Option<Placement>, roof: bool) -> Self {
+        let mut level = Self::empty(layer, ball, roof);
+        level.frame();
+        level
+    }
+
+    /// Before its first frame.
+    fn empty(layer: LooseGroundComponent, ball: Option<Placement>, roof: bool) -> Self {
         let mut world = World::new();
-        let object = world.spawn_object(SpawnObject::new("ground")).unwrap();
+        let object = world
+            .spawn_object(SpawnObject::new("ground").with_id("ground"))
+            .unwrap();
         let ground = Arc::new(Ground {
             ball,
             dug: Mutex::default(),
             roof,
         });
         world.insert(object, GroundHere(ground.clone()));
-        let layer = pulsar_world_registry::attach_value(&mut world, object, layer).unwrap();
+        let layer = attach_value(&mut world, object, layer).unwrap();
         let who = world.spawn();
-        let mut level = Self {
+        Self {
             world,
             hub: EventHub::new(),
             state: ComponentRuntimeState::default(),
             layer,
             who,
             ground,
-        };
-        level.frame();
-        level
+        }
     }
 
     fn frame(&mut self) {
@@ -202,7 +213,7 @@ fn a_foot_leaves_a_print_and_nothing_else_changes() {
     for _ in 0..5 {
         level.frame();
     }
-    assert_eq!(level.marks().tiles().count(), 0, "nobody trod there");
+    assert_eq!(level.marks().count(), 0, "nobody trod there");
     level.foot(DVec3::new(0.8, 0.0, 0.8), Vec3::Y, Vec3::X);
     level.rest();
     let print = level.marks().at(DVec3::new(0.8, 0.0, 0.8)).unwrap();
@@ -262,6 +273,113 @@ fn a_planet_keeps_prints_all_the_way_round() {
             "{way}: its toes too"
         );
         assert!(depth(0.3).unwrap() > 0.25, "{way}: not beyond them");
+    }
+}
+
+/// Who walks there is told how far it will sink: far in fresh snow, hardly in a print, and not at
+/// all where no snow is.
+#[test]
+fn walkers_are_told_how_far_they_sink() {
+    let layer = LooseGroundComponent {
+        bounded: true,
+        size: [20.0; 3],
+        ..snow()
+    };
+    let mut level = Level::new(layer, None, false);
+    let print = DVec3::splat(0.8).with_y(0.0);
+    let soft = |level: &Level, at: DVec3| SoftGrounds::of(&level.world).at(at, 35_000.0);
+    let sinks = |level: &Level, at: DVec3| soft(level, at).map(|soft| soft.sinks);
+    assert_eq!(sinks(&level, print), None, "nobody trod there yet");
+    level.foot(print, Vec3::Y, Vec3::X);
+    level.rest();
+    let fresh = sinks(&level, print + DVec3::Z * 0.6).unwrap();
+    let trodden = sinks(&level, print).unwrap();
+    assert!((0.1..0.3).contains(&fresh), "{fresh}");
+    assert!(trodden < fresh * 0.2, "{trodden} and {fresh}");
+    let snow = soft(&level, print + DVec3::Z * 0.6).unwrap();
+    assert!(snow.surface == "snow" && snow.grip < 0.4, "{snow:?}");
+    assert_eq!(
+        sinks(&level, print + DVec3::Y * 2.0),
+        Some(0.0),
+        "on a bridge"
+    );
+    assert_eq!(sinks(&level, DVec3::X * 30.0), Some(0.0), "past the edge");
+}
+
+/// What a save has of the marks: each object's component as it is written.
+fn saved(level: &mut Level) -> Vec<(u64, String)> {
+    kept::before_save(&mut level.world, level.state.scope_mut());
+    let kept = level.world.query::<&LooseGroundMarksComponent>();
+    let mut kept: Vec<_> = kept
+        .map(|(instance, marks)| (instance.bits(), serde_json::to_string(marks).unwrap()))
+        .collect();
+    kept.sort();
+    kept
+}
+
+/// The same level with what a save has, for the layer it is of.
+fn loaded(layer: LooseGroundComponent, ball: Option<Placement>, save: &[(u64, String)]) -> Level {
+    let mut level = Level::empty(layer, ball, false);
+    for (_, written) in save {
+        let object = SpawnObject::new("marks");
+        let object = level.world.spawn_object(object).unwrap();
+        let marks: LooseGroundMarksComponent = serde_json::from_str(written).unwrap();
+        attach_value(&mut level.world, object, marks).unwrap();
+    }
+    level.rest();
+    level
+}
+
+/// A walk is where it was in a saved game, on level ground and on a planet. Only what changed is
+/// written again, and marks in something else are not taken over.
+#[test]
+fn a_saved_game_has_the_tracks() {
+    let planet = Placement {
+        position: DVec3::new(3.0e7, -2.0e7, 5.0e6),
+        rotation: DQuat::from_euler(EulerRot::XYZ, 0.4, 1.0, -0.2),
+    };
+    for ball in [None, Some(planet)] {
+        let (from, up, ahead) = match ball {
+            None => (DVec3::ZERO, DVec3::Y, DVec3::X),
+            Some(at) => {
+                let up = (at.rotation * DVec3::new(0.3, 1.0, 0.2)).normalize();
+                (at.position + up * EARTH, up, up.any_orthonormal_vector())
+            }
+        };
+        let step = |n: u32| from + ahead * (0.4 + 0.75 * f64::from(n));
+        let mut level = Level::new(snow(), ball, false);
+        assert!(saved(&mut level).is_empty(), "nobody trod there");
+        for n in 0..40 {
+            level.foot(step(n), up.as_vec3(), ahead.as_vec3());
+        }
+        level.rest();
+        let save = saved(&mut level);
+        assert!(save.len() >= 2, "30 m are more than one region");
+        assert!(save == saved(&mut level), "nothing moved since");
+        level.foot(
+            step(0) + up.cross(ahead) * 0.4,
+            up.as_vec3(),
+            ahead.as_vec3(),
+        );
+        level.rest();
+        let later = saved(&mut level);
+        let same = |one: &&(u64, String)| save.contains(one);
+        assert_eq!(later.iter().filter(same).count(), save.len() - 1);
+
+        let mut again = loaded(snow(), ball, &later);
+        assert_eq!(again.marks().count(), level.marks().count());
+        for n in 0..400 {
+            let place = from + ahead * (0.1 * f64::from(n));
+            assert_eq!(again.marks().at(place), level.marks().at(place), "{n}");
+        }
+        assert_eq!(saved(&mut again).len(), later.len(), "and is saved again");
+
+        let mud = LooseGroundComponent {
+            substance: LooseSubstance::Mud,
+            ..snow()
+        };
+        let other = loaded(mud, ball, &later);
+        assert_eq!(other.marks().count(), 0, "prints in snow are none in mud");
     }
 }
 
