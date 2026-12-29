@@ -17,6 +17,17 @@ target_contract = "plugins/vendor/loose_ground/DESIGN.md"
 test = "plugins/vendor/loose_ground/tests/marks.rs"
 status = "verified"
 
+[[class]]
+name = "LooseGroundMarksComponent"
+category = "Environment"
+world_registered = true
+own_gpu_columns = false
+owner = "loose_ground_component::kept"
+disposition = "saved state, no GPU row. The plugin makes these on objects of its own before a save, one for each region with marks, and a layer begins with those that are of it; nobody adds one (Presentation::Internal)"
+target_contract = "plugins/vendor/loose_ground/README.md (In a level)"
+test = "plugins/vendor/loose_ground/tests/marks.rs (a_saved_game_has_the_tracks); plugins/installed/tests/loose_ground_saved.rs"
+status = "verified"
+
 [[pass]]
 crate = "helio-pass-loose-ground"
 in_default_graph = false
