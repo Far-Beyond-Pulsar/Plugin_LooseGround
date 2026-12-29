@@ -60,9 +60,10 @@ fn loose_look(stuff: u32, lies: LooseLies, cell: vec2<i32>, part: vec2<f32>, wid
             let dry = mix(vec3<f32>(0.50, 0.385, 0.245), vec3<f32>(0.62, 0.49, 0.325), lumps * 0.5 + 0.5);
             out.colour = dry * mix(1.0, 0.5, wet);
             out.roughness = mix(0.95, 0.6, wet);
-            // Ripples 12 cm apart that wander, gone where something trod.
+            // Ripples 12 cm apart that wander, gone where something trod:
+            // whole ones in the 4096 cells after which they begin again.
             let run = vec2<f32>(cell & vec2<i32>(4095)) + part;
-            let phase = (run.x + 0.35 * run.y) * (6.2831853 / 4.8) + large.x * 5.0;
+            let phase = (853.0 * run.x + 299.0 * run.y) * (6.2831853 / 4096.0) + large.x * 5.0;
             let fresh = (1.0 - smoothstep(0.05, 0.3, lies.firm)) * (1.0 - wet) * clamp(2.4 / max(wide, 1e-3) - 1.0, 0.0, 1.0);
             out.lean = vec2<f32>(1.0, 0.35) * cos(phase) * 0.16 * fresh + small.yz * 0.05;
         }
