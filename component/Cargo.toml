@@ -1,0 +1,30 @@
+[package]
+name = "loose_ground_component"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Loose ground (pulsar.loose_ground): the component, and the marks that feet and wheels leave in it"
+
+[dependencies]
+loose_ground_sim = { workspace = true }
+# What presses on the ground, and where the ground is.
+pulsar_treads = { workspace = true }
+pulsar_solids = { workspace = true }
+engine_class_derive = { workspace = true }
+pulsar_reflection = { workspace = true }
+pulsar_scenedb = { workspace = true }
+pulsar_scene_model = { workspace = true }
+pulsar_world_registry = { workspace = true }
+# The project's settings.
+engine_state = { workspace = true }
+glam = { workspace = true }
+parking_lot = { workspace = true }
+rayon = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+# The engine-class derive logs through it.
+tracing = { workspace = true }
+profiling = { workspace = true }
+
+[lints]
+workspace = true

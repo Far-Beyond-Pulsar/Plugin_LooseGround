@@ -303,7 +303,8 @@ impl Site for Blocks {
         for (index, ground) in ground.iter_mut().enumerate() {
             *ground = around[(index / SIDE + margin) * wide + index % SIDE + margin];
         }
-        self.of.lie(self.cover, &around, margin, cells);
+        let lies = vec![true; around.len()];
+        self.of.lie(self.cover, &around, &lies, margin, cells);
     }
 }
 

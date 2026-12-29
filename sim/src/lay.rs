@@ -22,13 +22,25 @@ impl Substance {
 
     /// Lays `cover` on a tile, and less of it toward an edge and on ground too steep for it, so
     /// that it rests as it lies. `ground` is the solid ground of the tile and of `margin` cells
-    /// around it, row by row.
-    pub fn lie(&self, cover: Cell, ground: &[i32], margin: usize, cells: &mut [Cell]) {
+    /// around it, row by row, and `lies` where on it anything may lie.
+    pub fn lie(
+        &self,
+        cover: Cell,
+        ground: &[i32],
+        lies: &[bool],
+        margin: usize,
+        cells: &mut [Cell],
+    ) {
         let wide = SIDE + 2 * margin;
         assert_eq!(ground.len(), wide * wide, "the tile and its margin");
+        assert_eq!(lies.len(), ground.len(), "as many as there are cells");
         let slope = self.stands_at(cover.firm, cover.wet).min(CELL * 64);
         let deep = self.depth(cover);
-        let mut top: Vec<i32> = ground.iter().map(|ground| ground + deep).collect();
+        let mut top: Vec<i32> = ground
+            .iter()
+            .zip(lies)
+            .map(|(ground, lies)| ground + if *lies { deep } else { 0 })
+            .collect();
         // No top is more than `slope` over the one beside it, but for bare ground: the highest
         // such tops there are. Swept both ways until nothing changes; a few times is enough.
         let mut lower = |index: usize, sides: [Option<usize>; 2]| {

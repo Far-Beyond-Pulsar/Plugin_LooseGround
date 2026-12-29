@@ -1,0 +1,96 @@
+//! What lies on the ground.
+
+use engine_class_derive::{engine_class, world_component};
+use loose_ground_sim::{Cell, MM, Substance};
+use pulsar_reflection::Reflectable;
+use serde::{Deserialize, Serialize};
+
+pub const LOOSE_GROUND_CLASS_NAME: &str = "LooseGroundComponent";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Reflectable)]
+pub enum LooseSubstance {
+    #[default]
+    Snow,
+    Mud,
+    Sand,
+}
+
+impl LooseSubstance {
+    pub fn numbers(self) -> Substance {
+        match self {
+            Self::Snow => Substance::SNOW,
+            Self::Mud => Substance::MUD,
+            Self::Sand => Substance::SAND,
+        }
+    }
+}
+
+/// Snow, mud or sand that lies on the ground and keeps the marks of what goes
+/// over it.
+///
+/// On a planet's own object it lies all the way round that planet. On any
+/// other it lies on the ground of the level. It lies on the highest thing at
+/// each place, on roofs too, and not under them. Where the ground is too steep
+/// for it, there is less or none.
+#[engine_class(category = "Environment", clone, debug, serialize, deserialize)]
+#[category("Ground", category_color = "#B08A5A")]
+#[category("Bounds", category_color = "#3AA0FF")]
+#[serde(default)]
+pub struct LooseGroundComponent {
+    #[property]
+    pub enabled: bool,
+    #[property(category = "Ground")]
+    pub substance: LooseSubstance,
+    /// How deep it lies where nobody trod, in metres.
+    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Ground")]
+    pub depth: f32,
+    /// How firm it is there: 0 is fresh and loose, 1 as firm as it gets.
+    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Ground")]
+    pub firmness: f32,
+    /// How wet it is: 0 is dry, 1 is soaked. Damp ground stands steeper, and
+    /// soaked ground carries less.
+    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Ground")]
+    pub wetness: f32,
+    /// It lies only within the box of `size` around its object. Off: it lies
+    /// everywhere.
+    #[property(category = "Bounds")]
+    pub bounded: bool,
+    /// The whole width, height and length of the box, in metres.
+    #[property(category = "Bounds")]
+    pub size: [f32; 3],
+}
+
+impl Default for LooseGroundComponent {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            substance: LooseSubstance::Snow,
+            depth: 0.2,
+            firmness: 0.0,
+            wetness: 0.0,
+            bounded: false,
+            size: [50.0, 20.0, 50.0],
+        }
+    }
+}
+
+#[world_component]
+impl LooseGroundComponent {}
+
+/// A share of 1 as the ground keeps it.
+fn share(part: f32) -> u8 {
+    (part.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+impl LooseGroundComponent {
+    /// What lies on a cell of level ground.
+    pub fn cover(&self) -> Cell {
+        let firm = share(self.firmness);
+        let depth = (self.depth.clamp(0.0, 1.0) * 1000.0) as i32 * MM;
+        Cell {
+            amount: self.substance.numbers().amount_for(depth, firm),
+            firm,
+            wet: share(self.wetness),
+        }
+    }
+}

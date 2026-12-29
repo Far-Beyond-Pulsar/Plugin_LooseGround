@@ -1,5 +1,7 @@
 //! Feet and wheels.
 
+use std::sync::Arc;
+
 use crate::cell::{Cell, IN_SQUARE_METRE, SIDE, TileKey};
 use crate::field::{Field, Part, Site, add, split};
 
@@ -156,7 +158,8 @@ impl Field {
         if cell == near.cell {
             return;
         }
-        self.tiles.get_mut(&near.key).expect("laid").cells[near.index] = cell;
+        let tile = Arc::make_mut(self.tiles.get_mut(&near.key).expect("laid"));
+        tile.cells[near.index] = cell;
         self.changed.insert(near.key);
         add(&mut self.awake, near.key, Part::cell(near.index));
     }
@@ -214,7 +217,8 @@ impl Field {
                 break;
             }
             let back = left.min(u64::from(leaves)) as u16;
-            let cell = &mut self.tiles.get_mut(&near.key).expect("laid").cells[near.index];
+            let tile = Arc::make_mut(self.tiles.get_mut(&near.key).expect("laid"));
+            let cell = &mut tile.cells[near.index];
             *cell = cell.mixed(back, near.cell.firm, near.cell.wet);
             left -= u64::from(back);
         }
@@ -279,7 +283,7 @@ impl Field {
 
     fn near(&mut self, face: u8, cell: [i32; 2], site: &dyn Site) -> Near {
         let (key, index) = split(face, cell);
-        let tile = self.tile_or_lay(key, site);
+        let tile = self.laid(key, site);
         let (ground, cell) = (tile.ground[index], tile.cells[index]);
         Near {
             key,

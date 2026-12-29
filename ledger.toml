@@ -1,0 +1,18 @@
+# The loose ground plugin's rows of the SceneDB closure ledger (Pulsar-Native#1035).
+# A plugin owns the rows of what it ships (Pulsar-Native#1606); `cargo test -p scene_inventory`
+# in a Pulsar-Native checkout recomputes every fact column, checks the human columns, and
+# fails on a missing, stale or misplaced row. The columns are described in Pulsar-Native's
+# crates/core/scene_inventory/ledger.toml.
+
+# ── Exposed component classes ───────────────────────────────────
+
+[[class]]
+name = "LooseGroundComponent"
+category = "Environment"
+world_registered = true
+own_gpu_columns = false
+owner = "loose_ground_component::component"
+disposition = "gameplay, no GPU row yet. Its system presses what trod on the ground (pulsar_treads) into its Marks, beside the game, over whatever is solid (pulsar_solids)"
+target_contract = "plugins/vendor/loose_ground/DESIGN.md"
+test = "plugins/vendor/loose_ground/tests/marks.rs"
+status = "verified"

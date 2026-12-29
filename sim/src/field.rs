@@ -1,6 +1,7 @@
 //! The disturbed tiles of one stretch of ground.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::cell::{Cell, SIDE, Tile, TileKey};
 use crate::substance::{Substance, Table};
@@ -14,7 +15,7 @@ pub trait Site {
 /// Loose ground of one substance.
 pub struct Field {
     pub(crate) table: Table,
-    pub(crate) tiles: BTreeMap<TileKey, Tile>,
+    pub(crate) tiles: BTreeMap<TileKey, Arc<Tile>>,
     /// The part of each that may still slide.
     pub(crate) awake: BTreeMap<TileKey, Part>,
     /// Those that changed since [`Self::take_changed`].
@@ -36,11 +37,12 @@ impl Field {
         &self.table.of
     }
 
-    pub fn tiles(&self) -> impl Iterator<Item = (TileKey, &Tile)> {
+    pub fn tiles(&self) -> impl Iterator<Item = (TileKey, &Arc<Tile>)> {
         self.tiles.iter().map(|(&key, tile)| (key, tile))
     }
 
-    pub fn tile(&self, key: TileKey) -> Option<&Tile> {
+    /// Whoever keeps it has it as it is now: the next change is made to a copy.
+    pub fn tile(&self, key: TileKey) -> Option<&Arc<Tile>> {
         self.tiles.get(&key)
     }
 
@@ -62,9 +64,9 @@ impl Field {
         };
         let mut new = Tile::new();
         site.lay(tile, &mut new.ground, &mut new.cells);
-        for (index, (own, new)) in own.ground.iter_mut().zip(&new.ground).enumerate() {
-            if own != new {
-                *own = *new;
+        for (index, new) in new.ground.iter().enumerate() {
+            if own.ground[index] != *new {
+                Arc::make_mut(own).ground[index] = *new;
                 self.changed.insert(tile);
                 add(&mut self.awake, tile, Part::cell(index));
             }
@@ -79,11 +81,20 @@ impl Field {
         }
     }
 
-    pub(crate) fn tile_or_lay(&mut self, key: TileKey, site: &dyn Site) -> &mut Tile {
+    /// How high the solid ground at `place` is (1/64 mm), and what lies on it. Lays the tile if
+    /// nobody was there yet.
+    pub fn look(&mut self, face: u8, place: [i64; 2], site: &dyn Site) -> (i32, Cell) {
+        let cell = place.map(|p| p.div_euclid(crate::press::PLACE) as i32);
+        let (key, index) = split(face, cell);
+        let tile = self.laid(key, site);
+        (tile.ground[index], tile.cells[index])
+    }
+
+    pub(crate) fn laid(&mut self, key: TileKey, site: &dyn Site) -> &Tile {
         self.tiles.entry(key).or_insert_with(|| {
             let mut tile = Tile::new();
             site.lay(key, &mut tile.ground, &mut tile.cells);
-            tile
+            Arc::new(tile)
         })
     }
 }

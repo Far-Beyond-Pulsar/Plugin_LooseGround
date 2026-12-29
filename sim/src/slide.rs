@@ -1,6 +1,7 @@
 //! What stands too steep slides.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::cell::{CELL, Cell, SIDE, Tile, TileKey};
 use crate::field::{Field, Part, Site, add};
@@ -44,10 +45,10 @@ impl Field {
             }
         }
         for (&key, part) in &asked {
-            self.tile_or_lay(key, site);
+            self.laid(key, site);
             for axis in 0..2 {
                 if part.first[axis] == 0 {
-                    self.tile_or_lay(beside(key, axis, -1), site);
+                    self.laid(beside(key, axis, -1), site);
                 }
             }
         }
@@ -69,7 +70,8 @@ impl Field {
             was,
         } in gains
         {
-            let cell = &mut self.tiles.get_mut(&key).expect("laid").cells[index];
+            let tile = Arc::make_mut(self.tiles.get_mut(&key).expect("laid"));
+            let cell = &mut tile.cells[index];
             // What slid has broken up.
             *cell = cell.mixed(amount, was.firm / 2, was.wet);
             self.changed.insert(key);
@@ -149,7 +151,8 @@ impl Field {
                 ((key, index), other)
             };
             let amount = amount.unsigned_abs() as u16;
-            let cell = &mut self.tiles.get_mut(&from.0).expect("laid").cells[from.1];
+            let tile = Arc::make_mut(self.tiles.get_mut(&from.0).expect("laid"));
+            let cell = &mut tile.cells[from.1];
             cell.amount -= amount;
             gains.push(Gain {
                 key: to.0,
