@@ -96,13 +96,7 @@ impl GpuLayer {
     /// The layer from `eye` (the world), which is at `near` in the frame. From
     /// higher than [`HIGHEST`] only its colour is seen, and no patch is asked
     /// for (`levels` is 0).
-    pub fn of(
-        layer: &Layer,
-        eye: DVec3,
-        near: Vec3,
-        reach: Reach,
-        screen: [u32; 2],
-    ) -> Self {
+    pub fn of(layer: &Layer, eye: DVec3, near: Vec3, reach: Reach, screen: [u32; 2]) -> Self {
         let whole = |cells: f64| {
             let first = cells.floor();
             (first as i32, (cells - first) as f32)
@@ -113,7 +107,11 @@ impl GpuLayer {
                 let [up, a, b] = sides.map(|side| side.as_vec3());
                 // A face on the other side has no place for the eye.
                 let over = tangents.iter().all(|t| t.abs() < 20.0) && from.z >= 0.0;
-                let [tangents, cells] = if over { [tangents, cells] } else { [[0.0; 2]; 2] };
+                let [tangents, cells] = if over {
+                    [tangents, cells]
+                } else {
+                    [[0.0; 2]; 2]
+                };
                 let [x, y] = cells.map(whole);
                 faces[n] = GpuFace {
                     a: a.extend(tangents[0] as f32),
@@ -390,7 +388,11 @@ impl Shown {
         let Some(lands) = weather.and_then(|weather| weather.lands.as_ref()) else {
             return;
         };
-        if !self.land.as_ref().is_some_and(|own| Arc::ptr_eq(own, lands)) {
+        if !self
+            .land
+            .as_ref()
+            .is_some_and(|own| Arc::ptr_eq(own, lands))
+        {
             write_buffer(queue, &self.lands, 0, bytemuck::cast_slice(lands));
             self.land = Some(lands.clone());
         }
