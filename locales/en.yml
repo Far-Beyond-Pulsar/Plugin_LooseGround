@@ -1,0 +1,12 @@
+# loose_ground plugin translations - en
+
+# Property categories (keyed by the English text)
+"Bounds": "Bounds"
+"Ground": "Ground"
+
+# Settings text (keyed by the English text)
+"Loose Ground": "Loose Ground"
+"Snow, mud and sand that keep footprints and tracks": "Snow, mud and sand that keep footprints and tracks"
+"Memory for Tracks (MB)": "Memory for Tracks (MB)"
+"How much memory footprints and tracks may take, for each layer. 64 MB is about 3 km of footprints. Beyond that the oldest ones fill up again": "How much memory footprints and tracks may take, for each layer. 64 MB is about 3 km of footprints. Beyond that the oldest ones fill up again"
+"Simulation": "Simulation"

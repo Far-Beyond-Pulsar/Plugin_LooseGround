@@ -1,0 +1,12 @@
+# loose_ground plugin translations - es
+
+# Property categories (keyed by the English text)
+"Bounds": "Límites"
+"Ground": "Suelo"
+
+# Settings text (keyed by the English text)
+"Loose Ground": "Suelo suelto"
+"Snow, mud and sand that keep footprints and tracks": "Nieve, barro y arena que conservan huellas y rodadas"
+"Memory for Tracks (MB)": "Memoria para huellas (MB)"
+"How much memory footprints and tracks may take, for each layer. 64 MB is about 3 km of footprints. Beyond that the oldest ones fill up again": "Cuánta memoria pueden ocupar las huellas y rodadas de cada capa. 64 MB son unos 3 km de huellas. A partir de ahí se rellenan las más antiguas"
+"Simulation": "Simulación"

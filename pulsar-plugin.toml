@@ -1,0 +1,17 @@
+# The `pulsar.loose_ground` plugin's descriptor. A project enables or disables
+# it in its Pulsar.toml (`[plugins]`); disabled, its component is absent (see
+# crates/core/pulsar_plugins). Its root crate carries this file
+# (`pulsar_plugins::installed!`).
+id = "pulsar.loose_ground"
+name = "Loose Ground"
+description = "Snow, mud and sand on the ground of a level or a planet, that keep the footprints and tracks of what goes over them"
+enabled_by_default = true
+provides = [
+  { id = "pulsar.loose_ground.classes", kind = "class", members = ["LooseGroundComponent", "LooseGroundMarksComponent"], version = 1 },
+]
+requires = []
+
+# The plugin's root crate (the package in this directory): the one place it
+# registers everything it contributes. A game links it without its `editor`
+# feature; the editor links it with.
+root = "loose_ground_plugin"
