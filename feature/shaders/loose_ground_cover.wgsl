@@ -1,4 +1,5 @@
 //!use helio_prelude
+//!use frame_surface
 //!use loose_ground_place
 //!use loose_ground_noise
 //!use loose_ground_look
@@ -17,15 +18,13 @@
 @group(0) @binding(2) var<storage, read> table: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read> samples: array<vec2<u32>>;
 @group(0) @binding(4) var depth_tex: texture_2d<f32>;
-@group(0) @binding(5) var normal_tex: texture_2d<f32>;
-@group(0) @binding(6) var extra_tex: texture_2d<f32>;
+@group(0) @binding(5) var normal_tex: texture_2d<u32>;
+@group(0) @binding(6) var specular_tex: texture_2d<u32>;
 @group(0) @binding(7) var velocity_tex: texture_2d<f32>;
 @group(0) @binding(8) var<storage, read> loose_lands: array<vec4<f32>>;
 @group(0) @binding(9) var<storage, read> wind: FrameWind;
 
 const SAMPLES: i32 = 67;
-/// `SURFACE_FLAG_TWO_SIDED` of the frame's surface: leaves and grass.
-const THIN: u32 = 8u;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
@@ -43,7 +42,8 @@ fn fs_main(@builtin(position) clip: vec4<f32>) -> Covered {
     let pixel = vec2<i32>(clip.xy);
     let depth = textureLoad(depth_tex, pixel, 0).r;
     if depth <= 0.0 { discard; }
-    let thin = (u32(max(textureLoad(extra_tex, pixel, 0).a, 0.0) + 0.5) & THIN) != 0u;
+    // Leaves and grass. The flags are in the ORM, which this pass draws.
+    let thin = (textureLoad(specular_tex, pixel, 0).x & GBUFFER_SPECULAR_TWO_SIDED) != 0u;
     let moves = (u32(max(textureLoad(velocity_tex, pixel, 0).w, 0.0) + 0.5) & 1u) != 0u;
     // It falls on what stands still. Leaves and grass sway and keep it.
     if moves && !thin { discard; }
@@ -77,7 +77,7 @@ fn fs_main(@builtin(position) clip: vec4<f32>) -> Covered {
     }
     if (lies & 0xffffu) == 0u || open <= 0.0 { discard; }
     let what = loose_lies(lies);
-    let normal = normalize(textureLoad(normal_tex, pixel, 0).xyz);
+    let normal = helio_gbuffer_normal(textureLoad(normal_tex, pixel, 0));
     let wide = max(away * 2.0 / (cameras[0].proj[1].y * loose_layer.screen.y) / 0.025, 1e-3);
     let flies = loose_flies(wind, loose_layer.stuff, what, world, spot.up, wide * 0.025);
     let look = loose_under(loose_look(loose_layer.stuff, what, cell, on - whole, wide), loose_layer.stuff, flies);

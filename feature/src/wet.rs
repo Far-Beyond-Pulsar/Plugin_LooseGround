@@ -23,17 +23,24 @@ use helio_frame_api::gbuffer;
 use helio_frame_api::shelter::{self, Level};
 use helio_loose_ground_api::wet::{WetGround, CELL, WET_GROUND};
 
-use crate::pass::{buffer_entry, NOISE, READ};
+use crate::pass::{buffer_entry, texture_entry, FLOAT, FRAGMENT, NOISE, READ, UINT};
 
 const WET: ShaderSnippet =
     helio_core::wgsl_snippet!("//!use wet_ground", "../shaders/wet_ground.wgsl");
-pub(crate) const MASK_SNIPPETS: [ShaderSnippet; 3] = [NOISE, shelter::SNIPPET, WET];
+pub(crate) const MASK_SNIPPETS: [ShaderSnippet; 4] =
+    [NOISE, gbuffer::SURFACE_SNIPPET, shelter::SNIPPET, WET];
 pub(crate) const APPLY_SNIPPETS: [ShaderSnippet; 2] = [NOISE, WET];
 
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// What `wet_ground_mask.wgsl` says of each pixel.
 const MASK: Contract<Texture> =
     Contract::texture("wet_ground_mask", TextureType::internal(MASK_FORMAT));
+/// The G-buffer's normal of each pixel that is wet, which is packed: the pass that
+/// puts water over it can neither blend into it nor read it.
+const DRY_NORMAL: Contract<Texture> = Contract::texture(
+    "wet_ground_dry_normal",
+    TextureType::internal(gbuffer::NORMAL_FORMAT),
+);
 /// Seconds after which the clock of the rings begins again.
 const CLOCK: f32 = 3600.0;
 
@@ -84,13 +91,13 @@ pub struct WetMaskPorts {
     depth: Port<Texture>,
     normal: Port<Texture>,
     orm: Port<Texture>,
-    extra: Port<Texture>,
     velocity: Port<Texture>,
     /// The near map of what is under a roof, and the far one.
     frames: [Port<Buffer>; 2],
     maps: [Port<Texture>; 2],
     wet: Opt<Value<WetGround>>,
     mask: Port<Texture>,
+    dry_normal: Port<Texture>,
 }
 
 impl Ports for WetMaskPorts {
@@ -100,12 +107,12 @@ impl Ports for WetMaskPorts {
             depth: io.read("depth", gbuffer::DEPTH),
             normal: io.read(gbuffer::NORMAL.name, gbuffer::NORMAL),
             orm: io.read(gbuffer::ORM.name, gbuffer::ORM),
-            extra: io.read(gbuffer::EXTRA.name, gbuffer::EXTRA),
             velocity: io.read(gbuffer::VELOCITY.name, gbuffer::VELOCITY),
             frames: levels.map(|level| io.optional(level.frame().name, level.frame())),
             maps: levels.map(|level| io.optional(level.map().name, level.map())),
             wet: io.payload(WET_GROUND),
             mask: io.write(MASK.name, MASK, Access::ColorAttachment),
+            dry_normal: io.write(DRY_NORMAL.name, DRY_NORMAL, Access::ColorAttachment),
         }
     }
 }
@@ -118,6 +125,7 @@ pub struct WetGroundPorts {
     orm: Port<Texture>,
     depth: Port<Texture>,
     mask: Port<Texture>,
+    dry_normal: Port<Texture>,
 }
 
 impl Ports for WetGroundPorts {
@@ -128,6 +136,7 @@ impl Ports for WetGroundPorts {
             orm: io.draw(gbuffer::ORM.name, gbuffer::ORM),
             depth: io.read("depth", gbuffer::DEPTH),
             mask: io.read(MASK.name, MASK),
+            dry_normal: io.read(DRY_NORMAL.name, DRY_NORMAL),
         }
     }
 }
@@ -156,10 +165,15 @@ impl Program {
             buffer_entry(0, FRAGMENT, READ),
             buffer_entry(1, FRAGMENT, UNIFORM),
         ];
-        entries.extend((2..7).map(texture_entry));
-        for binding in [7, 9] {
+        entries.extend([
+            texture_entry(2, FLOAT),
+            texture_entry(3, UINT),
+            texture_entry(4, FLOAT),
+            texture_entry(5, FLOAT),
+        ]);
+        for binding in [6, 8] {
             entries.push(buffer_entry(binding, FRAGMENT, UNIFORM));
-            entries.push(texture_entry(binding + 1));
+            entries.push(texture_entry(binding + 1, FLOAT));
         }
         let module = helio_core::shader::module_with(
             device,
@@ -167,7 +181,8 @@ impl Program {
             helio_core::include_wgsl!("../shaders/wet_ground_mask.wgsl"),
             &MASK_SNIPPETS,
         );
-        let targets = [target(MASK_FORMAT, None, wgpu::ColorWrites::ALL)];
+        let targets = [MASK_FORMAT, gbuffer::NORMAL_FORMAT]
+            .map(|format| target(format, None, wgpu::ColorWrites::ALL));
         Self::build(device, "wet ground mask", &module, &entries, &targets)
     }
 
@@ -175,8 +190,9 @@ impl Program {
         let entries = [
             buffer_entry(0, FRAGMENT, READ),
             buffer_entry(1, FRAGMENT, UNIFORM),
-            texture_entry(2),
-            texture_entry(3),
+            texture_entry(2, FLOAT),
+            texture_entry(3, FLOAT),
+            texture_entry(4, UINT),
         ];
         let module = helio_core::shader::module_with(
             device,
@@ -198,7 +214,7 @@ impl Program {
         let over = Some(wgpu::BlendState::ALPHA_BLENDING);
         let targets = [
             target(gbuffer::ALBEDO_FORMAT, Some(darkens), colour),
-            target(gbuffer::NORMAL_FORMAT, over, colour),
+            target(gbuffer::NORMAL_FORMAT, None, wgpu::ColorWrites::ALL),
             target(
                 gbuffer::ORM_FORMAT,
                 over,
@@ -269,21 +285,7 @@ impl Program {
     }
 }
 
-const FRAGMENT: wgpu::ShaderStages = wgpu::ShaderStages::FRAGMENT;
 const UNIFORM: wgpu::BufferBindingType = wgpu::BufferBindingType::Uniform;
-
-fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    }
-}
 
 /// Both pipelines, compiled together: one is no use without the other.
 struct Programs {
@@ -445,7 +447,7 @@ impl RenderPass for WetMaskPass {
             return Ok(());
         };
         let io = &self.io;
-        let surface = [io.depth, io.normal, io.orm, io.extra, io.velocity].map(|it| ctx.view(it));
+        let surface = [io.depth, io.normal, io.orm, io.velocity].map(|it| ctx.view(it));
         let frames = io.frames.map(|it| ctx.buffer(it));
         let maps = io.maps.map(|it| ctx.view(it));
         let mut bound = vec![
@@ -458,15 +460,9 @@ impl RenderPass for WetMaskPass {
             bound.push(wgpu::BindingResource::TextureView(map));
         }
         let group = programs.mask.group(ctx.device, &self.group, bound);
-        let mask = ctx.view(io.mask);
         let nothing = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        draw(
-            ctx,
-            "wet ground mask",
-            &programs.mask,
-            &group,
-            &[(mask, nothing)],
-        );
+        let targets = [io.mask, io.dry_normal].map(|it| (ctx.view(it), nothing));
+        draw(ctx, "wet ground mask", &programs.mask, &group, &targets);
         Ok(())
     }
 }
@@ -515,7 +511,7 @@ impl RenderPass for WetGroundPass {
         let Some(programs) = self.shared.programs() else {
             return Ok(());
         };
-        let reads = [self.io.depth, self.io.mask].map(|it| ctx.view(it));
+        let reads = [self.io.depth, self.io.mask, self.io.dry_normal].map(|it| ctx.view(it));
         let mut bound = vec![
             ctx.camera.as_entire_binding(),
             self.shared.frame.as_entire_binding(),
