@@ -56,8 +56,16 @@ pub(crate) const WEATHER: ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use loose_ground_weather",
     "../shaders/loose_ground_weather.wgsl"
 );
-pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 7] =
-    [NOISE, PLACE, LOOK, TABLE, WEATHER, wind::SNIPPET, FLIES];
+pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 8] = [
+    NOISE,
+    gbuffer::SURFACE_SNIPPET,
+    PLACE,
+    LOOK,
+    TABLE,
+    WEATHER,
+    wind::SNIPPET,
+    FLIES,
+];
 
 /// Squares along a quarter of a patch, which one draw is.
 const HALF: u16 = QUADS as u16 / 2;
@@ -145,6 +153,27 @@ pub(crate) fn buffer_entry(
 
 pub(crate) const READ: wgpu::BufferBindingType =
     wgpu::BufferBindingType::Storage { read_only: true };
+pub(crate) const FRAGMENT: wgpu::ShaderStages = wgpu::ShaderStages::FRAGMENT;
+pub(crate) const FLOAT: wgpu::TextureSampleType =
+    wgpu::TextureSampleType::Float { filterable: false };
+pub(crate) const UINT: wgpu::TextureSampleType = wgpu::TextureSampleType::Uint;
+
+/// A texture that the fragments load from.
+pub(crate) fn texture_entry(
+    binding: u32,
+    sample_type: wgpu::TextureSampleType,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
 
 impl SurfacePrograms {
     pub(crate) fn build(device: &wgpu::Device, view: ViewDescription) -> Self {
@@ -358,7 +387,7 @@ pub struct CoverPorts {
     orm: Port<Texture>,
     depth: Port<Texture>,
     normal: Port<Texture>,
-    extra: Port<Texture>,
+    specular: Port<Texture>,
     velocity: Port<Texture>,
     wind: Port<Buffer>,
 }
@@ -370,7 +399,7 @@ impl Ports for CoverPorts {
             orm: io.draw(gbuffer::ORM.name, gbuffer::ORM),
             depth: io.read("depth", gbuffer::DEPTH),
             normal: io.read(gbuffer::NORMAL.name, gbuffer::NORMAL),
-            extra: io.read(gbuffer::EXTRA.name, gbuffer::EXTRA),
+            specular: io.read(gbuffer::SPECULAR.name, gbuffer::SPECULAR),
             velocity: io.read(gbuffer::VELOCITY.name, gbuffer::VELOCITY),
             wind: io.optional(wind::FRAME.name, wind::FRAME),
         }
@@ -390,23 +419,19 @@ impl CoverPrograms {
             helio_core::include_wgsl!("../shaders/loose_ground_cover.wgsl"),
             &COVER_SNIPPETS,
         );
-        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let fragment = FRAGMENT;
         let mut entries = vec![
             buffer_entry(0, fragment, READ),
             buffer_entry(1, fragment, wgpu::BufferBindingType::Uniform),
             buffer_entry(2, fragment, READ),
             buffer_entry(3, fragment, READ),
         ];
-        entries.extend((4..8).map(|binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: fragment,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        }));
+        entries.extend([
+            texture_entry(4, FLOAT),
+            texture_entry(5, UINT),
+            texture_entry(6, UINT),
+            texture_entry(7, FLOAT),
+        ]);
         entries.extend([8, 9].map(|binding| buffer_entry(binding, fragment, READ)));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("loose ground cover"),
@@ -525,7 +550,7 @@ impl RenderPass for CoverPass {
         let reads = [
             self.io.depth,
             self.io.normal,
-            self.io.extra,
+            self.io.specular,
             self.io.velocity,
         ]
         .map(|port| ctx.view(port));

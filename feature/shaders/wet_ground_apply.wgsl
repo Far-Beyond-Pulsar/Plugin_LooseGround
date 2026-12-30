@@ -8,6 +8,7 @@
 @group(0) @binding(1) var<uniform> wet: WetFrame;
 @group(0) @binding(2) var depth_tex: texture_2d<f32>;
 @group(0) @binding(3) var mask_tex: texture_2d<f32>;
+@group(0) @binding(4) var dry_normal_tex: texture_2d<u32>;
 
 /// Of a film, and of water that stands.
 const SMOOTH: vec2<f32> = vec2<f32>(0.22, 0.04);
@@ -25,7 +26,8 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
 struct Wet {
     /// What is there is multiplied by its alpha, and the rest added.
     @location(0) albedo: vec4<f32>,
-    @location(1) normal: vec4<f32>,
+    /// Packed, so not blended: what is there is read with the mask.
+    @location(1) normal: vec4<u32>,
     @location(2) orm: vec4<f32>,
 }
 
@@ -135,8 +137,10 @@ fn fs_main(@builtin(position) clip: vec4<f32>) -> Wet {
     // Over joints and grain the top of the water is as open as any.
     let open = mask.a + (1.0 - mask.a) * pool / max(part, 1.0e-4);
     let white = pool * ice.x * ice.y;
+    var packed = textureLoad(dry_normal_tex, pixel, 0).x;
+    if pool > 0.0 { packed = scene_pack_unit(normalize(mix(scene_unpack_unit(packed), normal, pool))); }
     return Wet(
         vec4<f32>(ICE * white, mask.b * (1.0 - white)),
-        vec4<f32>(normal, pool),
+        vec4<u32>(packed, 0u, 0u, 0u),
         vec4<f32>(open, roughness, 0.0, part));
 }
