@@ -15,6 +15,7 @@
 //! The ground itself is `loose_ground_sim`, which knows no engine. This crate
 //! registers nothing: the plugin's root crate does.
 
+mod beside;
 pub mod component;
 pub mod kept;
 pub mod marks;

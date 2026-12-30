@@ -1,6 +1,7 @@
 //! Feet and wheels on loose ground, driven as a game drives it, on ground that
 //! this file registers the way a terrain plugin does.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,8 @@ struct Ground {
     dug: Mutex<(Option<DVec3>, ChangeLog)>,
     /// A roof over x > 100, 3 m up.
     roof: bool,
+    /// The next job that asks for the ground panics.
+    breaks: AtomicBool,
 }
 
 impl Ground {
@@ -57,6 +60,9 @@ impl Ground {
 
 impl SolidSource for Ground {
     fn columns(&self, area: &ColumnArea, out: &mut SolidColumns) -> bool {
+        if self.breaks.swap(false, Ordering::Relaxed) {
+            panic!("the ground breaks");
+        }
         for (column, [x, z]) in area.centres() {
             out.add(
                 column,
@@ -155,6 +161,7 @@ impl Level {
             ball,
             dug: Mutex::default(),
             roof,
+            breaks: AtomicBool::new(false),
         });
         world.insert(object, GroundHere(ground.clone()));
         let layer = attach_value(&mut world, object, layer).unwrap();
@@ -275,6 +282,33 @@ fn a_foot_leaves_a_print_and_nothing_else_changes() {
 
 /// The same print, on the side of a planet that is far away and turned: as deep
 /// and as long.
+/// A pool whose jobs may panic, as the engine's may.
+fn pool() -> rayon::ThreadPool {
+    let pool = rayon::ThreadPoolBuilder::new().panic_handler(|_| {});
+    pool.num_threads(2).build().unwrap()
+}
+
+#[test]
+fn after_a_run_that_panicked_old_prints_are_there_and_new_ones_come() {
+    pool().install(|| {
+        let mut level = Level::new(snow(), None, false);
+        let [first, lost, last] = [0.8, 40.8, 80.8].map(|x| DVec3::new(x, 0.0, 0.8));
+        level.foot(first, Vec3::Y, Vec3::X);
+        level.rest();
+        let print = level.marks().at(first).unwrap();
+        level.ground.breaks.store(true, Ordering::Relaxed);
+        level.foot(lost, Vec3::Y, Vec3::X);
+        level.rest();
+        let broke = !level.ground.breaks.load(Ordering::Relaxed);
+        assert!(broke, "a run panicked");
+        level.foot(last, Vec3::Y, Vec3::X);
+        level.rest();
+        assert_eq!(level.marks().at(first), Some(print));
+        let new = level.marks().at(last).expect("there is a new print");
+        assert!((0.03..0.2).contains(&new.depth), "{new:?}");
+    });
+}
+
 #[test]
 fn a_planet_keeps_prints_all_the_way_round() {
     let at = Placement {
@@ -604,6 +638,48 @@ fn who_looks_sees_what_lies_there() {
         let top = f64::from(dug[&key][y * SAMPLES + x].top) * UNIT;
         assert!(top < 0.1, "it lies in the hole, not {top} m high");
     }
+}
+
+#[test]
+fn what_a_panic_kept_from_being_shown_is_shown_after_it() {
+    use helio_loose_ground_api::{Eye, Layer, Patches, wanted};
+    use loose_ground_component::shown;
+
+    let mut level = Level::new(snow(), None, false);
+    shown::update(&mut level.world);
+    let told = shown::publish(&level.world, &mut Vec::new()).expect("a layer is told of");
+    let layers: &Vec<Arc<Layer>> = told.downcast_ref().expect("layers");
+    let around = layers[0].around.clone();
+    let at = DVec3::new(7.3, 0.0, -4.1);
+    let eye = Eye {
+        at: at + DVec3::Y * 1.7,
+        levels: 3,
+        reach: 1,
+    };
+    let told = |level: &mut Level| -> Arc<Patches> {
+        let start = Instant::now();
+        loop {
+            around.look(1, eye);
+            shown::update(&mut level.world);
+            if !shown::settling(&level.world) {
+                return around.patches();
+            }
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(60), "it is all told");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    pool().install(|| {
+        level.ground.breaks.store(true, Ordering::Relaxed);
+        let patches = told(&mut level);
+        let broke = !level.ground.breaks.load(Ordering::Relaxed);
+        assert!(broke, "a run panicked");
+        let spot = Place::Flat.spot(at);
+        let cell = spot.place.map(|p| p.div_euclid(256));
+        for key in wanted(spot.face, cell, &eye) {
+            assert!(patches.contains_key(&key), "{key:?} is there");
+        }
+    });
 }
 
 /// Cold, still and overcast, with the snow of a winter on the land.
