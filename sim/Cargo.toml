@@ -6,3 +6,6 @@ description = "Loose ground: mud, snow and sand that is pressed, slides and rest
 publish = false
 
 [dependencies]
+
+[lints]
+workspace = true
