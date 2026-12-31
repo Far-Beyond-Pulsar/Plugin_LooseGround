@@ -22,9 +22,10 @@ struct WetFrame {
     pixel: f32,
     /// How much of what stands is frozen over.
     ice: f32,
-    pad0: f32,
-    pad1: f32,
-    pad2: f32,
+    /// How much of each colour the water stains with.
+    stain_r: f32,
+    stain_g: f32,
+    stain_b: f32,
 }
 
 /// Where a place is among the cells.
