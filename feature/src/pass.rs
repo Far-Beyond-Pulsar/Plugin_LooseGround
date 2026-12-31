@@ -8,7 +8,8 @@ use helio_core::gpu_cache::BindGroupSlot;
 use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
 use helio_core::shader::ShaderSnippet;
 use helio_core::{
-    PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult, ViewDescription,
+    PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult, SceneContent,
+    ViewDescription,
 };
 use helio_frame_api::gbuffer::{self, GBufferTargets};
 use helio_frame_api::wind;
@@ -280,6 +281,14 @@ impl SurfacePass {
     }
 }
 
+/// Whether the scene publishes no layer of loose ground.
+fn no_layers(scene: &SceneContent<'_>) -> bool {
+    scene
+        .scene_buffers()
+        .and_then(|buffers| buffers.payload(&LOOSE_LAYERS))
+        .is_none_or(|layers| layers.is_empty())
+}
+
 impl RenderPass for SurfacePass {
     fn name(&self) -> &'static str {
         "LooseGround"
@@ -287,6 +296,16 @@ impl RenderPass for SurfacePass {
 
     fn ports(&self) -> &[PortDecl] {
         &self.decls
+    }
+
+    /// Without layers there is no loose ground, and none is kept.
+    fn draws_nothing(&mut self, scene: &mut SceneContent<'_>) -> bool {
+        let none = no_layers(scene);
+        if none {
+            self.frame.lock().layers.clear();
+            self.groups.clear();
+        }
+        none
     }
 
     fn needs_frame(&self) -> bool {
@@ -514,6 +533,11 @@ impl RenderPass for CoverPass {
 
     fn ports(&self) -> &[PortDecl] {
         &self.decls
+    }
+
+    /// Without layers there is no loose ground.
+    fn draws_nothing(&mut self, scene: &mut SceneContent<'_>) -> bool {
+        no_layers(scene)
     }
 
     fn needs_frame(&self) -> bool {
