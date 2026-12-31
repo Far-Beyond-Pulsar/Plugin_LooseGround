@@ -71,7 +71,7 @@ pub enum Stuff {
 /// The ground it lies on: where a cell is, for the shaders
 /// (`loose_ground_place.wgsl`).
 // A level has a few, each once, in its `Layer`.
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ground {
     /// The world's: cells of `cell` metres along x and z, heights along y.

@@ -253,10 +253,11 @@ pub fn before_save(world: &mut World, _scope: &mut SessionScope) {
         }
     }
     for (part, (instance, _)) in &there {
-        if !now.contains_key(part) && !silent.contains(&part.layer) {
-            if let Some(object) = attachments::owner_of(world, *instance) {
-                world.despawn_tree(object);
-            }
+        if !now.contains_key(part)
+            && !silent.contains(&part.layer)
+            && let Some(object) = attachments::owner_of(world, *instance)
+        {
+            world.despawn_tree(object);
         }
     }
     for (part, (layer, stamp, tiles)) in now {
