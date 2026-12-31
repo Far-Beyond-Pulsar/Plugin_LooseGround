@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use helio_loose_ground_api::wet::{self, CELL};
 use pulsar_air::weather::Weather;
 use pulsar_scene_model::Transient;
@@ -124,6 +124,8 @@ pub struct Wet {
     pub ice: f32,
     /// mm an hour that fall.
     pub rain: f32,
+    /// The colour of the drops that fell last, linear.
+    pub colour: Vec3,
     /// It is what this machine shows, and not only where another player is.
     is_shown: bool,
     /// Where the account began that it is of.
@@ -136,6 +138,8 @@ pub struct Wet {
 #[derive(Default)]
 struct Account {
     water: Water,
+    /// The colour of what fell last. None before anything did.
+    colour: Option<Vec3>,
     /// Where it is of, and what the weather was there last.
     begun: Option<(DVec3, Weather)>,
     grid: Option<(Land, Grid)>,
@@ -197,6 +201,10 @@ impl Account {
             _ => self.water = Water::settled(&weather),
         }
         let from = begun.map_or(eye, |(from, _)| from);
+        // What lies after the rain keeps its colour.
+        if weather.rain > 0.0 || self.colour.is_none() {
+            self.colour = Some(weather.drops.colour);
+        }
         self.begun = Some((from, weather));
         if self.water.is_dry() {
             return None;
@@ -211,6 +219,7 @@ impl Account {
             stands: step(self.water.stands / STANDS),
             ice: step(1.0 - (-self.water.ice / ICED).exp()),
             rain: (weather.rain * 3.6e6 * 10.0).round() / 10.0,
+            colour: self.colour.unwrap_or(Vec3::ONE),
             is_shown: false,
             from,
             land,
@@ -285,6 +294,7 @@ impl Wet {
             stands: self.stands,
             ice: self.ice,
             rain: self.rain,
+            colour: self.colour,
             anchor: place.anchor,
             at: place.at,
             cell: self.grid.first(),
@@ -459,6 +469,7 @@ mod tests {
     fn a_foot_is_told_of_the_puddle_it_is_in() {
         let eye = DVec3::new(3.0e5, 0.0, -2.0e5);
         let mut wet = Wet {
+            colour: Vec3::ONE,
             film: 1.0,
             stands: 1.0,
             ice: 0.0,

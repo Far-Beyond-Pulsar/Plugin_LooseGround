@@ -1,6 +1,6 @@
 //! What rain leaves on all that is open to the sky, for whatever draws it.
 
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 #[cfg(feature = "frame")]
 use helio_core::PayloadContract;
 
@@ -21,6 +21,9 @@ pub struct WetGround {
     pub ice: f32,
     /// Rain that falls now, mm an hour.
     pub rain: f32,
+    /// The colour of the drops that fell last, linear. It stains what it wets
+    /// as far as it is not grey: water, which is white, stains nothing.
+    pub colour: Vec3,
     /// A place in the world, and where the map of the hollows has it: in cells
     /// ([`CELL`]) from the middle of the one whose number is `cell`.
     pub anchor: DVec3,

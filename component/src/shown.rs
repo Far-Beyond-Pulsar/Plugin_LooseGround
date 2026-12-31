@@ -16,7 +16,6 @@ use helio_loose_ground_api::{
     Sample, wanted,
 };
 use loose_ground_sim::{Cell, PLACE, SIDE, Substance, Tile, TileKey};
-use parking_lot::Mutex;
 use pulsar_scene_model::{attachments, frames::space_of, shown::is_shown};
 use pulsar_scenedb::phase::SimulateB;
 use pulsar_scenedb::{Entity, Subsystem, World};
@@ -24,6 +23,7 @@ use pulsar_solids::round::{FACES, RoundArea};
 use pulsar_solids::{PlacedSource, Region};
 use rayon::prelude::*;
 
+use crate::beside::{Beside, Came, TRY_AGAIN};
 use crate::component::{LooseGroundComponent, LooseLook};
 use crate::marks::{Changed, Changes, Marks, Recipe, ground_of};
 use crate::place::{CELL, Place};
@@ -65,7 +65,10 @@ pub struct Shown {
     /// Patches whose ground was still loading, or that is other than it was.
     again: Option<Instant>,
     loading: BTreeSet<PatchKey>,
-    back: Option<Arc<Mutex<Option<Done>>>>,
+    /// The run that is going on.
+    run: Option<Beside<Done>>,
+    /// The last run panicked: the next waits until then.
+    waits: Option<Instant>,
     /// Something is other than when that run began: what it lays is laid again.
     late: bool,
 }
@@ -90,7 +93,8 @@ impl Default for Shown {
             marked: BTreeSet::new(),
             again: None,
             loading: BTreeSet::new(),
-            back: None,
+            run: None,
+            waits: None,
             late: false,
         }
     }
@@ -199,7 +203,8 @@ impl Shown {
 
     /// Whether something is still being laid for who looks.
     fn settling(&self) -> bool {
-        self.back.is_some() || (self.again.is_some() && !self.around.eyes().is_empty())
+        let waits = self.again.is_some() || self.waits.is_some();
+        self.run.is_some() || (waits && !self.around.eyes().is_empty())
     }
 
     fn step(
@@ -225,29 +230,37 @@ impl Shown {
         if new {
             self.around.show(self.patches.clone());
         }
-        if self.back.is_some() {
+        if self.run.is_some() || self.waits.is_some_and(|until| Instant::now() < until) {
             return;
         }
+        self.waits = None;
         let jobs = self.next(marks);
         if jobs.is_empty() {
             return;
         }
         let ground = recipe.ground(place, own, sources, self.skies.clone());
-        let back = Arc::new(Mutex::new(None));
-        self.back = Some(back.clone());
-        rayon::spawn(move || {
+        self.run = Some(Beside::start(move || {
             profiling::profile_scope!("LooseGround::Show");
-            let done = jobs.into_par_iter().map(|job| job.make(&ground)).collect();
-            *back.lock() = Some(done);
-        });
+            jobs.into_par_iter().map(|job| job.make(&ground)).collect()
+        }));
     }
 
     /// Takes what the last run made.
     fn take(&mut self) -> bool {
-        let Some(done) = self.back.as_ref().and_then(|back| back.lock().take()) else {
-            return false;
+        let done = match self.run.as_ref().map(Beside::take) {
+            None | Some(Came::NotYet) => return false,
+            Some(Came::Lost) => {
+                // New ground is still missing, and so asked for again. Which marks it had is
+                // not known any more.
+                (self.run, self.late) = (None, false);
+                self.waits = Some(Instant::now() + TRY_AGAIN);
+                let near = self.untrodden.keys().filter(|key| key.level <= MARKED);
+                self.marked.extend(near);
+                return false;
+            }
+            Some(Came::With(done)) => done,
         };
-        self.back = None;
+        self.run = None;
         let late = std::mem::take(&mut self.late);
         for made in done {
             if let Some((ground, known)) = made.laid {
@@ -317,7 +330,7 @@ impl Shown {
         if turn(&self.skies) != turn(&skies) {
             self.loading.extend(self.untrodden.keys());
             self.again = Some(Instant::now());
-            self.late |= self.back.is_some();
+            self.late |= self.run.is_some();
         }
         self.skies = skies;
     }
@@ -351,7 +364,7 @@ impl Shown {
 
     /// The patches over ground that changed are laid again.
     fn dig(&mut self, place: &Place) {
-        self.late |= !self.dug.is_empty() && self.back.is_some();
+        self.late |= !self.dug.is_empty() && self.run.is_some();
         for region in self.dug.drain(..) {
             if !region.min.is_finite() || !region.max.is_finite() {
                 self.loading.extend(self.untrodden.keys());

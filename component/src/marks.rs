@@ -11,10 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::{DQuat, DVec3, EulerRot, Vec3};
 use loose_ground_sim::{Cell, Field, MM, PLACE, SIDE, Sole, Tile, TileKey};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_scene_model::{TransformValue, attachments};
 use pulsar_scenedb::{Entity, World};
@@ -23,6 +24,7 @@ use pulsar_treads::soft::{Foot, IsOpen, Soft, SoftGround};
 use pulsar_treads::{Kind, Tread};
 use pulsar_world_registry::systems::SystemContext;
 
+use crate::beside::{Beside, Came, TRY_AGAIN};
 use crate::component::{LooseGroundComponent, LooseSubstance};
 use crate::kept::{self, Kept, Stamp};
 use crate::place::{CELL, Place, tile_of};
@@ -144,8 +146,10 @@ pub struct Marks {
     /// Somebody may see marks that the weather did not get to yet.
     behind: bool,
     work: Option<Work>,
-    /// The run that is going on puts its work back here.
-    back: Option<Arc<Mutex<Option<Done>>>>,
+    /// The run that is going on.
+    run: Option<Beside<Done>>,
+    /// The last run panicked: the next waits until then.
+    waits: Option<Instant>,
 }
 
 /// The ground itself, which a run takes along.
@@ -332,16 +336,19 @@ impl Marks {
         self.waiting.is_empty()
             && self.dug.is_empty()
             && !self.behind
-            && self.back.is_none()
+            && self.run.is_none()
+            && self.waits.is_none()
             && self.work.as_ref().is_none_or(Work::rests)
     }
 
     /// Takes what the last run made.
     fn take(&mut self) {
-        let Some(done) = self.back.as_ref().and_then(|back| back.lock().take()) else {
-            return;
+        let done = match self.run.as_ref().map(Beside::take) {
+            None | Some(Came::NotYet) => return,
+            Some(Came::Lost) => return self.recover(),
+            Some(Came::With(done)) => done,
         };
-        self.back = None;
+        self.run = None;
         self.work = Some(done.work);
         let mut tiles = self.tiles.write();
         self.behind |= !done.behind.is_empty();
@@ -355,13 +362,32 @@ impl Marks {
         }
     }
 
+    /// The run panicked, and the ground it had is lost: the next one goes on from the marks as
+    /// they were before it. What trod there meanwhile leaves none.
+    fn recover(&mut self) {
+        self.run = None;
+        self.waits = Some(Instant::now() + TRY_AGAIN);
+        self.read = Changes::default();
+        self.behind = true;
+        self.work = self.recipe.map(|recipe| {
+            let mut field = Field::new(recipe.substance);
+            for (key, tile) in self.tiles.read().iter() {
+                field.put(*key, tile.clone());
+            }
+            // Whoever reads them has them already.
+            field.take_changed();
+            Work::new(field)
+        });
+    }
+
     /// Starts over.
     fn reset(&mut self, recipe: Recipe, place: Place) {
         // Who still reads the old ones keeps them.
         self.tiles = Arc::default();
         self.changes.push(Changed::All);
         self.work = None;
-        self.back = None;
+        self.run = None;
+        self.waits = None;
         self.read = Changes::default();
         self.dug.clear();
         self.behind = true;
@@ -413,9 +439,10 @@ impl Marks {
         self.waiting.drain(..over);
         self.owed = (self.owed + delta_seconds.max(0.0) * SLIDES).min(SLIDES_AT_ONCE as f32);
         let untrodden = self.tiles.read().is_empty();
-        if self.back.is_some() {
+        if self.run.is_some() || self.waits.is_some_and(|until| Instant::now() < until) {
             return;
         }
+        self.waits = None;
         if untrodden {
             // Nobody trod anywhere: there is nothing for the weather to do.
             self.behind = false;
@@ -445,12 +472,7 @@ impl Marks {
             most: settings::most_tiles(),
         };
         self.owed = self.owed.fract();
-        let back = Arc::new(Mutex::new(None));
-        self.back = Some(back.clone());
-        rayon::spawn(move || {
-            let done = run.go(work);
-            *back.lock() = Some(done);
-        });
+        self.run = Some(Beside::start(move || run.go(work)));
     }
 }
 

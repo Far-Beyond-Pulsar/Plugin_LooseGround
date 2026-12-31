@@ -50,6 +50,8 @@ pulsar_events = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_scene_model = { workspace = true }
 pulsar_solids = { workspace = true }
+# A pool whose jobs may panic.
+rayon = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]
