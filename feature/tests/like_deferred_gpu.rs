@@ -333,13 +333,18 @@ fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
 
 /// The two pictures differ by rounding.
 fn assert_alike(a: &[u8], b: &[u8]) {
+    assert_alike_within(a, b, 0.002);
+}
+
+/// [`assert_alike`], with `most` of the pixels allowed to be off by over 8.
+fn assert_alike_within(a: &[u8], b: &[u8], most: f64) {
     let off: Vec<u8> = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).collect();
     let mean = mean_difference(a, b);
     let far = off.chunks(4).filter(|p| p.iter().any(|d| *d > 8)).count();
     let share = far as f64 / (off.len() / 4) as f64;
     eprintln!("mean difference {mean:.3} of 255, {share:.4} of the pixels off by over 8");
     assert!(
-        mean < 0.25 && share < 0.002,
+        mean < 0.25 && share < most,
         "mean {mean:.3}, share {share:.4}"
     );
 }
@@ -387,7 +392,11 @@ fn a_forward_frame_shows_the_snow_of_a_deferred_one() {
             for other in of_the_gbuffer {
                 assert!(!passes.contains(&other), "{other}: {passes:?}");
             }
-            assert_alike(&deferred, &forward);
+            // The snow tilts the shading normal. Deferred offsets its shadow
+            // lookup along it (the G-buffer has no other), Forward along the
+            // drawn face, so the edge of a shadow on snow lands a pixel or two
+            // apart.
+            assert_alike_within(&deferred, &forward, 0.006);
         } else {
             for own in of_the_gbuffer {
                 assert!(passes.contains(&own), "{own}: {passes:?}");
