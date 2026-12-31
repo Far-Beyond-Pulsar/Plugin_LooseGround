@@ -12,9 +12,10 @@ use helio_frame_api::gbuffer;
 use helio_frame_api::rays::stream::{
     self, Answers, RayClass, Stream, StreamPorts, Tracer, TracerId,
 };
+use helio_loose_ground_api::LOOSE_LAYERS;
 
 use crate::frame::SharedFrame;
-use crate::pass::{buffer_entry, LOOK, NOISE, PATCHES, PLACE, READ, TABLE};
+use crate::pass::{buffer_entry, LooseLayers, LOOK, NOISE, PATCHES, PLACE, READ, TABLE};
 
 pub(crate) const SNIPPETS: [ShaderSnippet; 8] = [
     gbuffer::SURFACE_SNIPPET,
@@ -80,6 +81,7 @@ struct RaysPass {
     name: &'static str,
     decls: Vec<PortDecl>,
     ports: StreamPorts,
+    layers: LooseLayers,
     class: RayClass,
     frame: SharedFrame,
     answers: Arc<Answers>,
@@ -99,10 +101,12 @@ impl RaysPass {
         use wgpu::util::DeviceExt;
         let mut io = Io::default();
         let ports = stream.declare_tracer(&mut io);
+        let layers = io.payload(LOOSE_LAYERS);
         Self {
             name: helio_frame_api::static_name(&format!("LooseGroundRays {}", stream.name)),
             decls: io.into_ports(),
             ports,
+            layers,
             class: stream.class,
             frame,
             answers,
@@ -131,7 +135,7 @@ impl RenderPass for RaysPass {
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let frame = self.frame.lock();
+        let frame = self.frame.of(ctx, ctx.try_value(self.layers));
         self.groups.retain(|id, _| frame.layers.contains_key(id));
         if !frame.layers.is_empty() && self.program.is_none() {
             let class = self.class;

@@ -9,7 +9,10 @@ enabled_by_default = true
 provides = [
   { id = "pulsar.loose_ground.classes", kind = "class", members = ["LooseGroundComponent", "LooseGroundMarksComponent"], version = 1 },
 ]
-requires = []
+requires = [
+  { id = "pulsar.lights.api", optional = true },
+  { id = "pulsar.materials.api", optional = true },
+]
 
 # The plugin's root crate (the package in this directory): the one place it
 # registers everything it contributes. A game links it without its `editor`
