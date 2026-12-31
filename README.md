@@ -110,6 +110,18 @@ curve through the samples (a quadratic B-spline), not straight lines between the
 (`Geometry: Loose Ground Cover`) is one pass over the screen that colours whatever faces the sky: the ground further
 away, roofs, rocks, trees and grass. A pixel that lies under something solid is left as it is.
 
+A pipeline that lights surfaces as it draws them has a second way for both, with the same shaders. The surface is lit in
+its own fragment (`Geometry: Lit Loose Ground`, `loose_ground_forward.wgsl`), and the cover is a change that every
+surface's shader makes before it is lit (`loose_ground_change.wgsl`, `helio_frame_api::surface_change`):
+`Geometry: Loose Ground Layers` puts everything the cover knows into two storage buffers, one with the patches of all
+layers and one with the rest. The second way of the cover is there only when a surface says that it moves by itself
+(`SURFACE_FLAG_MOVES` of Helio's surface contract), because snow would lie on characters and vehicles without it. Until
+the contract has the flag, a level with loose ground takes the G-buffer there too, and so does a device whose surfaces
+have no room for changes.
+
+Wet surfaces always take the G-buffer. A puddle needs the normal of the drawn face, which the wet pass gets from the
+depth of the pixels beside it, and a surface's change is told only the shading normal.
+
 The frame's light rays meet the surface as well (`loose_ground_rays.wgsl`), so a print lies in the shadow of its own
 wall and snow lights what stands in it. A ray passes over a patch that it stays above in one step, and walks from cell
 to cell through the others, for 32 cells of each size at most. It meets what is drawn: the tests send a ray through

@@ -1,5 +1,5 @@
-//! The layers of a frame on the graphics card: their patches in a pool, and
-//! where the eye is in each.
+//! The layers of a frame on the graphics card: the patches of them all in one
+//! pool, and where the eye is in each.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use glam::{DVec3, IVec2, Vec2, Vec3, Vec4};
 use helio_core::upload::write_buffer;
-use helio_core::GpuCameraUniforms;
+use helio_core::{GpuCameraUniforms, PrepareContext};
 use helio_loose_ground_api::weather::{Climate, Lands, Weathered, LANDS};
 use helio_loose_ground_api::{Eye, Ground, Layer, Patch, PatchKey, Patches, QUADS, SAMPLES};
 
@@ -229,36 +229,100 @@ struct Held {
     span: [i32; 2],
 }
 
+/// The next of the numbers that tell what was written from what was before.
+fn next_version() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// The patches of every layer, one buffer of them: a surface that is lit as it
+/// is drawn has no room for one of each layer.
+struct Pool {
+    samples: wgpu::Buffer,
+    /// The highest top of each patch, for the rays.
+    tops: wgpu::Buffer,
+    room: u32,
+    free: Vec<u32>,
+}
+
+impl Pool {
+    /// Patches it has room for at first.
+    const FIRST: u32 = 256;
+
+    fn new(device: &wgpu::Device, room: u32) -> Self {
+        let bytes = u64::from(room);
+        Self {
+            samples: storage(device, "loose ground patches", bytes * PATCH_BYTES),
+            tops: storage(device, "loose ground tops", bytes * 4),
+            room,
+            free: (0..room).rev().collect(),
+        }
+    }
+
+    /// The most patches the device can bind.
+    fn most(device: &wgpu::Device) -> u32 {
+        let limits = device.limits();
+        let bytes = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+        u32::try_from(bytes / PATCH_BYTES).unwrap_or(u32::MAX)
+    }
+
+    /// Room for `count` patches of a device that can bind `most`.
+    fn room(count: usize, most: u32) -> u32 {
+        let count = u32::try_from(count).unwrap_or(most).min(most);
+        let room = count.checked_next_power_of_two().unwrap_or(most);
+        room.max(Self::FIRST).min(most)
+    }
+}
+
+/// A storage buffer that is written now and then, and copied from.
+fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
+}
+
 /// A layer on the graphics card.
 pub(crate) struct Shown {
     pub uniform: wgpu::Buffer,
+    /// The patches of every layer ([`Pool`]).
     pub samples: wgpu::Buffer,
     pub table: wgpu::Buffer,
     /// The land under the weather all round a planet.
     pub lands: wgpu::Buffer,
     land: Option<Lands>,
-    /// The highest top of each patch, for the rays.
+    /// The highest top of each patch of every layer.
     pub tops: wgpu::Buffer,
     pub draws: wgpu::Buffer,
     /// Draws to make this frame.
     pub count: u32,
     pub cubes: bool,
+    /// Patches its table and its draws have room for.
     room: u32,
-    free: Vec<u32>,
     held: BTreeMap<PatchKey, Held>,
     from: Option<Arc<Patches>>,
     rows: Vec<GpuDraw>,
-    /// Counts up when a buffer was made anew.
-    pub made: u64,
-    seen: bool,
+    /// Whether the table is other than what is held.
+    stale: bool,
+    /// Another one each time the table or the land was written.
+    pub version: u64,
 }
 
-/// The layers of a graph's frame, written by the surface's pass and read by
-/// all.
+/// The layers of a graph's frame, taken in by whichever of its passes comes
+/// first ([`SharedFrame::of`]) and read by all.
 #[derive(Default)]
 pub(crate) struct Frame {
     pub layers: BTreeMap<u64, Shown>,
+    pool: Option<Pool>,
     who: u64,
+    /// What the graph's surface reaches; nothing is taken in without one.
+    pub reach: Option<Reach>,
+    /// The frame, its view and its size that were taken in last.
+    now: Option<(u64, [f32; 16], [u32; 2])>,
 }
 
 /// The frame the passes share.
@@ -270,6 +334,29 @@ impl SharedFrame {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The frame that `ctx` prepares, with its `layers`.
+    pub fn of(
+        &self,
+        ctx: &PrepareContext<'_>,
+        layers: Option<Arc<Vec<Arc<Layer>>>>,
+    ) -> MutexGuard<'_, Frame> {
+        let mut frame = self.lock();
+        let screen = [ctx.width, ctx.height];
+        let now = Some((ctx.frame_num, ctx.camera_data.view_proj, screen));
+        if let Some(reach) = frame.reach.filter(|_| frame.now != now) {
+            frame.update(
+                (ctx.device, ctx.queue),
+                layers.as_deref().map_or(&[][..], |layers| &layers[..]),
+                ctx.camera_data,
+                ctx.world_origin,
+                screen,
+                reach,
+            );
+            frame.now = now;
+        }
+        frame
     }
 }
 
@@ -296,12 +383,10 @@ impl Frame {
             static MADE: AtomicU64 = AtomicU64::new(1);
             self.who = MADE.fetch_add(1, Ordering::Relaxed);
         }
-        for shown in self.layers.values_mut() {
-            shown.seen = false;
-        }
         let near = Vec3::from_slice(&camera.position_near[..3]);
         let eye = origin + near.as_dvec3();
         let planes = helio_core::depth::frustum_planes(camera.view_proj);
+        let mut visible = Vec::new();
         for layer in layers {
             let sees = camera
                 .coordinate_space()
@@ -309,7 +394,7 @@ impl Frame {
             if !sees {
                 continue;
             }
-            let mut row = GpuLayer::of(layer, eye, near, reach, screen);
+            let row = GpuLayer::of(layer, eye, near, reach, screen);
             // From so high it still says around whom the weather is.
             let look = Eye {
                 at: eye,
@@ -317,15 +402,46 @@ impl Frame {
                 reach: reach.patches,
             };
             layer.around.look(self.who, look);
-            let shown = self.layers.entry(layer.id);
-            let shown = shown.or_insert_with(|| Shown::new(device, 256));
-            shown.seen = true;
-            shown.cubes = layer.look.cubes;
             let patches = match row.levels {
                 0 => Arc::default(),
                 _ => layer.around.patches(),
             };
-            shown.take(device, queue, patches);
+            visible.push((layer, row, patches));
+        }
+        if visible.is_empty() {
+            return self.clear();
+        }
+        let first = || Pool::new(device, Pool::room(0, Pool::most(device)));
+        let pool = self.pool.get_or_insert_with(first);
+        self.layers.retain(|id, shown| {
+            let stays = visible.iter().any(|(layer, ..)| layer.id == *id);
+            if !stays {
+                pool.free.extend(shown.held.values().map(|held| held.slot));
+            }
+            stays
+        });
+        let count: usize = visible.iter().map(|(.., patches)| patches.len()).sum();
+        if count > pool.room as usize {
+            let room = Pool::room(count, Pool::most(device));
+            if room > pool.room {
+                *pool = Pool::new(device, room);
+                for shown in self.layers.values_mut() {
+                    shown.begin_again(pool);
+                }
+            }
+        }
+        // What left makes room for what came, in whichever layer.
+        for (layer, _, patches) in &visible {
+            let shown = self.layers.entry(layer.id);
+            let shown = shown.or_insert_with(|| Shown::new(device, pool));
+            shown.leave(device, pool, patches);
+        }
+        for (layer, mut row, patches) in visible {
+            let Some(shown) = self.layers.get_mut(&layer.id) else {
+                continue;
+            };
+            shown.cubes = layer.look.cubes;
+            shown.take(queue, pool, patches);
             shown.lands(queue, layer.weather.as_ref());
             row.mask = (shown.table.size() / 16) as u32 - 1;
             shown.choose(queue, &row, reach, |place, radius| {
@@ -333,7 +449,13 @@ impl Frame {
             });
             write_buffer(queue, &shown.uniform, 0, bytemuck::bytes_of(&row));
         }
-        self.layers.retain(|_, shown| shown.seen);
+    }
+
+    /// Without layers nothing is kept.
+    pub fn clear(&mut self) {
+        self.layers.clear();
+        self.pool = None;
+        self.now = None;
     }
 }
 
@@ -343,44 +465,66 @@ impl Shown {
         self.held.is_empty()
     }
 
-    fn new(device: &wgpu::Device, room: u32) -> Self {
-        let buffer = |label, size, usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: usage | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let storage = wgpu::BufferUsages::STORAGE;
-        let uniform = wgpu::BufferUsages::UNIFORM;
-        let entries = u64::from((room * 2).next_power_of_two());
+    /// The places in the pool that its patches have.
+    #[cfg(test)]
+    pub fn slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.held.values().map(|held| held.slot)
+    }
+
+    /// Whether the land all round it was sent.
+    pub fn has_land(&self) -> bool {
+        self.land.is_some()
+    }
+
+    fn new(device: &wgpu::Device, pool: &Pool) -> Self {
+        let room = Pool::FIRST;
+        let [table, draws] = Self::places(device, room);
         Self {
-            uniform: buffer("loose ground layer", size_of::<GpuLayer>() as u64, uniform),
-            samples: buffer(
-                "loose ground patches",
-                u64::from(room) * PATCH_BYTES,
-                storage,
-            ),
-            table: buffer("loose ground table", entries * 16, storage),
-            lands: buffer(
+            uniform: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("loose ground layer"),
+                size: size_of::<GpuLayer>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            samples: pool.samples.clone(),
+            table,
+            lands: storage(
+                device,
                 "loose ground lands",
                 (6 * LANDS * LANDS * size_of::<Weathered>()) as u64,
-                storage,
             ),
             land: None,
-            tops: buffer("loose ground tops", u64::from(room) * 4, storage),
-            draws: buffer("loose ground draws", u64::from(room) * 4 * 16, storage),
+            tops: pool.tops.clone(),
+            draws,
             count: 0,
             cubes: false,
             room,
-            free: (0..room).rev().collect(),
             held: BTreeMap::new(),
             from: None,
             rows: Vec::new(),
-            made: 0,
-            seen: false,
+            stale: true,
+            version: 0,
         }
+    }
+
+    /// The table and the draws of a layer of `room` patches.
+    fn places(device: &wgpu::Device, room: u32) -> [wgpu::Buffer; 2] {
+        let entries = u64::from((room * 2).next_power_of_two());
+        [
+            storage(device, "loose ground table", entries * 16),
+            storage(device, "loose ground draws", u64::from(room) * 4 * 16),
+        ]
+    }
+
+    /// Holds nothing, in a new pool.
+    fn begin_again(&mut self, pool: &Pool) {
+        self.samples = pool.samples.clone();
+        self.tops = pool.tops.clone();
+        self.held.clear();
+        self.from = None;
+        self.stale = true;
     }
 
     /// Sends the land that the weather is over, when it is other than before.
@@ -395,46 +539,53 @@ impl Shown {
         {
             write_buffer(queue, &self.lands, 0, bytemuck::cast_slice(lands));
             self.land = Some(lands.clone());
+            self.version = next_version();
+        }
+    }
+
+    /// Whether these are the patches it took last.
+    fn has(&self, patches: &Arc<Patches>) -> bool {
+        let from = self.from.as_ref();
+        from.is_some_and(|from| Arc::ptr_eq(from, patches))
+    }
+
+    /// Lets go of the patches that are not among `patches`, and makes its
+    /// places enough for those.
+    fn leave(&mut self, device: &wgpu::Device, pool: &mut Pool, patches: &Arc<Patches>) {
+        if self.has(patches) {
+            return;
+        }
+        let stale = &mut self.stale;
+        self.held.retain(|key, held| {
+            let stays = patches.contains_key(key);
+            if !stays {
+                pool.free.push(held.slot);
+                *stale = true;
+            }
+            stays
+        });
+        if patches.len() > self.room as usize {
+            self.room = (patches.len() as u32).next_power_of_two();
+            [self.table, self.draws] = Self::places(device, self.room);
+            self.rows.clear();
+            self.stale = true;
         }
     }
 
     /// Sends the patches that are other than before.
-    fn take(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, patches: Arc<Patches>) {
-        if self
-            .from
-            .as_ref()
-            .is_some_and(|from| Arc::ptr_eq(from, &patches))
-        {
+    fn take(&mut self, queue: &wgpu::Queue, pool: &mut Pool, patches: Arc<Patches>) {
+        if self.has(&patches) {
             return;
         }
-        if patches.len() > self.room as usize {
-            let made = self.made + 1;
-            *self = Self {
-                made,
-                cubes: self.cubes,
-                seen: true,
-                ..Self::new(device, (patches.len() as u32).next_power_of_two())
-            };
-        }
-        let free = &mut self.free;
-        let mut moved = false;
-        self.held.retain(|key, held| {
-            let stays = patches.contains_key(key);
-            if !stays {
-                free.push(held.slot);
-                moved = true;
-            }
-            stays
-        });
         for (key, patch) in patches.iter() {
             let before = self.held.get(key);
             if before.is_some_and(|held| Arc::ptr_eq(&held.patch, patch)) {
                 continue;
             }
-            let Some(slot) = before.map(|held| held.slot).or_else(|| self.free.pop()) else {
+            let Some(slot) = before.map(|held| held.slot).or_else(|| pool.free.pop()) else {
                 continue;
             };
-            moved |= before.is_none();
+            self.stale |= before.is_none();
             write_buffer(
                 queue,
                 &self.samples,
@@ -456,9 +607,10 @@ impl Shown {
             let patch = patch.clone();
             self.held.insert(*key, Held { slot, patch, span });
         }
-        if moved {
+        if std::mem::take(&mut self.stale) {
             let table = table(&self.held, (self.table.size() / 16) as usize);
             write_buffer(queue, &self.table, 0, bytemuck::cast_slice(&table));
+            self.version = next_version();
         }
         self.from = Some(patches);
     }
@@ -557,6 +709,15 @@ impl GpuLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pool_has_room_as_far_as_the_device_binds_it() {
+        assert_eq!(Pool::room(0, 4000), 256);
+        assert_eq!(Pool::room(257, 4000), 512);
+        assert_eq!(Pool::room(3000, 4000), 4000);
+        assert_eq!(Pool::room(9000, 4000), 4000);
+        assert_eq!(Pool::room(1, 100), 100);
+    }
 
     #[test]
     fn every_patch_is_found_in_the_table() {

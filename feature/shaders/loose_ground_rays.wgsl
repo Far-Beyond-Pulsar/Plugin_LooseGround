@@ -25,6 +25,8 @@
 @group(0) @binding(7) var<storage, read_write> stream_hits: array<SceneHit>;
 @group(0) @binding(8) var<storage, read_write> stream_surfaces: array<SceneSurface>;
 
+fn loose_table(index: u32) -> vec4<u32> { return table[index]; }
+
 /// Cells a ray looks at before it goes on in the next level's, which are
 /// twice as wide, and how often. What a footprint shades is near it: this is
 /// 5 m from the finest cells.

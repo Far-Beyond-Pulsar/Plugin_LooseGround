@@ -1,15 +1,25 @@
 use helio_core::shader::ShaderSnippet;
 use helio_frame_api::rays::stream::RayClass;
 
+/// Reads and validates `whole`, a shader as the graphics card gets it.
+fn validate(name: &str, whole: &str) {
+    let module = naga::front::wgsl::parse_str(whole)
+        .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(whole)));
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    if let Err(error) = validator.validate(&module) {
+        panic!("{name}: {}", error.emit_to_string(whole));
+    }
+}
+
 /// The shaders, put together as the passes do.
 #[test]
 fn the_shaders_validate() {
+    let surface = crate::pass::Drawer::gbuffer();
     let sources: [(&str, &str, &[ShaderSnippet]); 5] = [
-        (
-            "surface",
-            include_str!("../shaders/loose_ground_surface.wgsl"),
-            &crate::pass::SURFACE_SNIPPETS,
-        ),
+        ("surface", &surface.source, &surface.snippets),
         (
             "cover",
             include_str!("../shaders/loose_ground_cover.wgsl"),
@@ -32,15 +42,51 @@ fn the_shaders_validate() {
         ),
     ];
     for (name, source, snippets) in sources {
-        let whole = helio_core::shader::resolve_with(source, snippets);
-        let module = naga::front::wgsl::parse_str(&whole)
-            .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(&whole)));
-        let mut validator = naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::all(),
-        );
-        if let Err(error) = validator.validate(&module) {
-            panic!("{name}: {}", error.emit_to_string(&whole));
+        validate(name, &helio_core::shader::resolve_with(source, snippets));
+    }
+}
+
+/// The near surface lit as it is drawn validates with every set of lights a
+/// device may have room for and with either form of the scene's textures; and
+/// with the cover's change in it, which has the wind and all of the surface's
+/// own snippets a second time.
+#[test]
+fn the_forward_shader_validates_with_the_cover_and_without() {
+    use helio_frame_api::surface_change::SurfaceChanges;
+    use helio_light_api::{ForwardLightParts, ForwardLighting};
+    use helio_mats::{MaterialBindingConfig, MaterialBindingMode};
+
+    let mut registry = helio_feature_api::NodeRegistry::new();
+    registry.provide(crate::change::cover_change());
+    let covers = SurfaceChanges::registered(&registry);
+    assert_eq!(covers.iter().count(), 1);
+    let table = |mode| MaterialBindingConfig {
+        mode,
+        max_textures: 4,
+    };
+    for (shadows, probes) in [(false, false), (true, false), (true, true)] {
+        for (textures, changes) in [
+            (None, SurfaceChanges::default()),
+            (
+                Some(table(MaterialBindingMode::BindingArray)),
+                covers.clone(),
+            ),
+            (Some(table(MaterialBindingMode::Expanded)), covers.clone()),
+        ] {
+            let parts = ForwardLightParts { shadows, probes };
+            let light = ForwardLighting::snippets(parts, &changes);
+            let mut source = crate::forward::forward_source(textures);
+            // Before the surfaces' contract has it the change is not registered.
+            if !changes.is_empty() && !crate::change::surfaces_say_what_moves() {
+                source.push_str("\nconst SURFACE_FLAG_MOVES: u32 = 512u;\n");
+            }
+            let snippets = crate::forward::forward_snippets(light);
+            let whole = helio_core::shader::resolve_with(&source, &snippets);
+            let mode = textures.map(|table| table.mode);
+            validate(
+                &format!("forward, shadows {shadows}, probes {probes}, {mode:?}"),
+                &whole,
+            );
         }
     }
 }
@@ -64,7 +110,8 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 fn the_pipelines_are_valid() {
     let Some((device, _)) = gpu() else { return };
     let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    crate::pass::SurfacePrograms::build(&device, helio_core::ViewDescription::default());
+    let surface = crate::pass::Drawer::gbuffer();
+    crate::pass::SurfacePrograms::build(&device, Default::default(), &surface);
     crate::pass::CoverPrograms::build(&device);
     crate::wet::Program::mask(&device);
     crate::wet::Program::apply(&device);
@@ -159,6 +206,7 @@ fn the_weather_leaves_the_same_near_and_far() {
 //!use loose_ground_weather
 @group(0) @binding(0) var<uniform> loose_layer: LooseLayer;
 @group(0) @binding(1) var<storage, read> loose_lands: array<vec4<f32>>;
+fn loose_land_at(at: i32) -> vec3<f32> { return loose_lands[at].xyz; }
 @group(0) @binding(2) var<storage, read_write> left: array<u32>;
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -260,6 +308,7 @@ fn a_place_has_its_own_land() {
 //!use loose_ground_weather
 @group(0) @binding(0) var<uniform> loose_layer: LooseLayer;
 @group(0) @binding(1) var<storage, read> loose_lands: array<vec4<f32>>;
+fn loose_land_at(at: i32) -> vec3<f32> { return loose_lands[at].xyz; }
 @group(0) @binding(2) var<storage, read_write> found: array<vec4<f32>>;
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -654,7 +703,10 @@ fn a_patch_has_no_holes() {
 
     let Some((device, queue)) = gpu() else { return };
     const SIZE: u32 = 256;
-    let programs = crate::pass::SurfacePrograms::build(&device, Default::default());
+    let programs = {
+        let surface = crate::pass::Drawer::gbuffer();
+        crate::pass::SurfacePrograms::build(&device, Default::default(), &surface)
+    };
     for cubes in [false, true] {
         let layer = trodden(cubes);
         for eye in [Vec3::new(0.8, 2.6, 0.81), Vec3::new(0.9, 1.0, 1.35)] {
@@ -735,6 +787,79 @@ fn a_patch_has_no_holes() {
             assert_eq!(holes, 0, "cubes {cubes}, from {eye}");
         }
     }
+}
+
+/// Two layers are in one pool, and what one lets go of the other can take; a
+/// pool that got too small has all of them again.
+#[test]
+fn layers_share_the_pool() {
+    use glam::{DVec3, Vec3};
+    use helio_loose_ground_api::{Layer, Patch, PatchKey, Patches};
+    use std::sync::Arc;
+
+    let Some((device, queue)) = gpu() else { return };
+    let patch: Arc<Patch> = trodden(false)
+        .around
+        .patches()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let patches = |count: i32| -> Patches {
+        let keys = (0..count).map(|n| PatchKey {
+            level: 0,
+            face: 0,
+            at: [n % 32, n / 32],
+        });
+        keys.map(|key| (key, patch.clone())).collect()
+    };
+    let layer = |id| {
+        let one = Arc::into_inner(trodden(false)).unwrap();
+        Arc::new(Layer { id, ..one })
+    };
+    let layers = [layer(1), layer(2)];
+    let camera = helio_core::GpuCameraUniforms::new(
+        glam::Mat4::IDENTITY,
+        helio_core::depth::perspective(0.5, 1.0, 0.05),
+        Vec3::new(0.8, 2.0, 0.8),
+        0.05,
+        1e4,
+        0,
+        [0.0; 2],
+        glam::Mat4::IDENTITY,
+    );
+    let mut frame = crate::frame::Frame::default();
+    // How many each layer shows, and the patches the pool has room for then.
+    for (counts, room) in [
+        ([200, 56], 256),
+        ([56, 200], 256),
+        ([200, 200], 512),
+        ([1, 1], 512),
+    ] {
+        for (layer, count) in layers.iter().zip(counts) {
+            layer.around.show(patches(count));
+        }
+        frame.update(
+            (&device, &queue),
+            &layers,
+            &camera,
+            DVec3::ZERO,
+            [64; 2],
+            crate::Reach::default(),
+        );
+        let [one, two] = [1, 2].map(|id| &frame.layers[&id]);
+        assert_eq!(one.samples, two.samples, "one pool");
+        let bytes = std::mem::size_of_val(&patch[..]) as u64;
+        assert_eq!(one.samples.size(), room * bytes);
+        let mut slots: Vec<u32> = one.slots().chain(two.slots()).collect();
+        assert_eq!(one.slots().count() as i32, counts[0]);
+        assert_eq!(two.slots().count() as i32, counts[1]);
+        slots.sort_unstable();
+        slots.dedup();
+        assert_eq!(slots.len() as i32, counts[0] + counts[1], "a slot each");
+    }
+    frame.clear();
+    assert!(frame.layers.is_empty());
 }
 
 /// The sun into a trodden hole: its floor lies in the shadow of its wall as far
