@@ -1221,6 +1221,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let anchor = DVec3::new(40.0, 6_371_000.0, -90.0);
     let pools = |stands: f32, lean: f32, from: DVec3| -> Vec<f32> {
         let wet = WetGround {
+            colour: glam::Vec3::ONE,
             film: 1.0,
             stands,
             ice: 0.0,
@@ -1294,6 +1295,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     );
     let anchor = DVec3::new(40.0, 6_371_000.0, -90.0);
     let wet = WetGround {
+        colour: glam::Vec3::ONE,
         film: 1.0,
         stands: 0.8,
         ice: 0.5,
@@ -1334,4 +1336,31 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
         }
     }
     assert!(pools > 500, "{pools}");
+}
+
+/// Water stains nothing, and a yellow rain stains what it wets yellow.
+#[test]
+fn only_a_coloured_rain_stains() {
+    use glam::DVec3;
+    use helio_loose_ground_api::wet::WetGround;
+
+    let wet = WetGround {
+        film: 1.0,
+        stands: 0.0,
+        ice: 0.0,
+        rain: 1.0,
+        colour: glam::Vec3::ONE,
+        anchor: DVec3::ZERO,
+        at: [0.0; 2],
+        cell: [0; 2],
+        ways: [DVec3::X * 4.0, DVec3::Z * 4.0],
+        up: DVec3::Y,
+    };
+    assert_eq!(crate::wet::WetFrame::of(&wet, DVec3::ZERO).stain, [0.0; 3]);
+    let acid = WetGround {
+        colour: glam::Vec3::new(1.0, 0.75, 0.25),
+        ..wet
+    };
+    let frame = crate::wet::WetFrame::of(&acid, DVec3::ZERO);
+    assert_eq!(frame.stain, [0.75, 0.5, 0.0]);
 }

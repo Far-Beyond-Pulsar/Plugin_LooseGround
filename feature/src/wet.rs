@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use helio_core::compile::Compiling;
 use helio_core::gpu_cache::BindGroupSlot;
 use helio_core::graph::ports::{
@@ -59,7 +59,8 @@ pub(crate) struct WetFrame {
     pub rain: f32,
     pub pixel: f32,
     pub ice: f32,
-    pub _pad: [f32; 3],
+    /// How much of each colour the water stains with.
+    pub stain: [f32; 3],
 }
 
 impl WetFrame {
@@ -71,6 +72,7 @@ impl WetFrame {
             stands: wet.stands,
             ice: wet.ice,
             rain: wet.rain,
+            stain: (wet.colour - Vec3::splat(wet.colour.min_element())).to_array(),
             ..Self::zeroed()
         };
         for n in 0..2 {
