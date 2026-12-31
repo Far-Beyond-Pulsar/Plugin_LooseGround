@@ -14,6 +14,8 @@
 const SMOOTH: vec2<f32> = vec2<f32>(0.22, 0.04);
 /// Seconds that a ring is seen, and how fast it grows (m/s).
 const RING: vec2<f32> = vec2<f32>(0.6, 0.22);
+/// How much light a stain at its strongest gives back.
+const STAINS: f32 = 0.2;
 /// Metres from one crest of it to the hollow behind.
 const CREST: f32 = 0.015;
 
@@ -139,8 +141,9 @@ fn fs_main(@builtin(position) clip: vec4<f32>) -> Wet {
     let white = pool * ice.x * ice.y;
     var packed = textureLoad(dry_normal_tex, pixel, 0).x;
     if pool > 0.0 { packed = scene_pack_unit(normalize(mix(scene_unpack_unit(packed), normal, pool))); }
+    let stain = vec3<f32>(wet.stain_r, wet.stain_g, wet.stain_b) * STAINS;
     return Wet(
-        vec4<f32>(ICE * white, mask.b * (1.0 - white)),
+        vec4<f32>(ICE * white + stain * part * (1.0 - white), mask.b * (1.0 - white)),
         vec4<u32>(packed, 0u, 0u, 0u),
         vec4<f32>(open, roughness, 0.0, part));
 }
