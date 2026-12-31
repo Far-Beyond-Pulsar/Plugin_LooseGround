@@ -24,7 +24,8 @@ impl<T: Send + 'static> Beside<T> {
     pub fn start(work: impl FnOnce() -> T + Send + 'static) -> Self {
         let back = Arc::new(Mutex::new(None));
         let own = back.clone();
-        rayon::spawn(move || {
+        // The background pool, not the global one, which the game's tick waits on.
+        editor_task_queue::pools::spawn_background(move || {
             let made = work();
             *own.lock() = Some(made);
         });
