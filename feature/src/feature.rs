@@ -1,10 +1,15 @@
 //! Loose ground as a feature of the frame.
 
-use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
+use helio_feature_api::{pass_kind, pass_node, Feature, FeatureRegistrar};
+use helio_frame_api::lighting::{lighting_model, model};
 use helio_frame_api::rays::stream::RegisterRayTracer;
 use helio_frame_api::shelter::Level;
+use helio_frame_api::surface_change::{RegisterSurfaceChange, SurfaceChanges};
 use helio_frame_api::{FrameNode, Phase};
+use helio_light_api::ForwardLighting;
 
+use crate::change::{cover_change, surfaces_say_what_moves, CoverChangePass, CoverChangePorts};
+use crate::forward::{SurfaceForwardPass, SurfaceForwardPorts};
 use crate::frame::SharedFrame;
 use crate::pass::{CoverPorts, SurfacePorts};
 use crate::wet::{WetGroundPass, WetGroundPorts, WetMaskPass, WetMaskPorts, WetShared};
@@ -45,6 +50,38 @@ impl Feature for LooseGroundFeature {
             .with_ports::<SurfacePorts>()
             .drawer(Phase::GBuffer, 60),
         );
+        registrar.swappable::<SurfaceForwardPass>();
+        registrar.node(
+            pass_node(
+                "loose_ground_forward",
+                "Geometry: Lit Loose Ground",
+                "Passes: Geometry",
+                "Snow, mud and sand near the eye, as a surface that is lit as it is drawn.",
+                move |build| {
+                    // A graph that says nothing of its lighting has no other light for it.
+                    if lighting_model(build.env).is_some_and(|id| id != model::FORWARD) {
+                        return Ok(());
+                    }
+                    helio_frame_api::wind::request(build)?;
+                    let view = helio_frame_api::view::view_of(build.env);
+                    let frame = build.env.shared(SharedFrame::default).clone();
+                    let changed = !SurfaceChanges::of(build.env).is_empty();
+                    let room = SurfaceForwardPass::fragment_room(build.env.device, changed);
+                    let light = ForwardLighting::of(build.env, room);
+                    build.graph.add_pass(Box::new(SurfaceForwardPass::new(
+                        build.env.device,
+                        (frame, view, reach),
+                        light,
+                        changed,
+                        build.env.scene_format(),
+                    )));
+                    Ok(())
+                },
+            )
+            .with_ports::<SurfaceForwardPorts>()
+            .stands_in_for(&pass_kind("loose_ground"))
+            .drawer(Phase::Forward, 60),
+        );
         registrar.node(
             pass_node(
                 "loose_ground_cover",
@@ -62,6 +99,9 @@ impl Feature for LooseGroundFeature {
             // After every surface, before the decals.
             .drawer(Phase::GBuffer, 90),
         );
+        if surfaces_say_what_moves() {
+            register_cover_change(registrar);
+        }
         registrar.node(
             pass_node(
                 "wet_ground_mask",
@@ -101,4 +141,34 @@ impl Feature for LooseGroundFeature {
             .drawer(Phase::GBuffer, 55),
         );
     }
+}
+
+/// The cover in the surfaces' own shaders, for a frame that lights them as it
+/// draws them. The change and its node belong together: without the change the
+/// node would stand in for a cover that nothing makes.
+fn register_cover_change(registrar: &mut FeatureRegistrar<'_>) {
+    let change = cover_change();
+    registrar.swappable::<CoverChangePass>();
+    registrar.surface_change(change);
+    registrar.node(
+        pass_node(
+            crate::change::NODE,
+            "Geometry: Loose Ground Layers",
+            "Passes: Geometry",
+            "Lays the layers of snow, mud and sand out for surfaces that are lit as they are drawn: their own shaders take its colour.",
+            move |build| {
+                // Where the device has no room for changes the cover keeps to the G-buffer.
+                if !SurfaceChanges::of(build.env).runs(change.id) {
+                    return Ok(());
+                }
+                helio_frame_api::wind::request(build)?;
+                let frame = build.env.shared(SharedFrame::default).clone();
+                build.graph.add_pass(Box::new(CoverChangePass::new(frame)));
+                Ok(())
+            },
+        )
+        .with_ports::<CoverChangePorts>()
+        .stands_in_for(change.gbuffer_node)
+        .before_phase(Phase::Forward, 90),
+    );
 }

@@ -1,5 +1,7 @@
-//! The two passes of loose ground, both in the G-buffer phase.
+//! The two passes of loose ground in the G-buffer phase, and what draws the
+//! surface in either phase ([`SurfaceDraw`]).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -8,7 +10,8 @@ use helio_core::gpu_cache::BindGroupSlot;
 use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
 use helio_core::shader::ShaderSnippet;
 use helio_core::{
-    PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult, ViewDescription,
+    PassContext, PortReads, PrepareContext, RenderCmds, RenderPass, Result as HelioResult,
+    SceneContent, ViewDescription,
 };
 use helio_frame_api::gbuffer::{self, GBufferTargets};
 use helio_frame_api::wind;
@@ -41,22 +44,33 @@ pub(crate) const FLIES: ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use loose_ground_flies",
     "../shaders/loose_ground_flies.wgsl"
 );
+/// The near surface before what writes it (`loose_ground_surface.wgsl`).
+pub(crate) const SURFACE: ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use loose_ground_surface",
+    "../shaders/loose_ground_surface.wgsl"
+);
+/// What every drawer of the near surface is made of.
 pub(crate) const SURFACE_SNIPPETS: [ShaderSnippet; 9] = [
     NOISE,
     wind::SNIPPET,
     FLIES,
     gbuffer::SURFACE_SNIPPET,
-    gbuffer::OUTPUT_SNIPPET,
     gbuffer::MOTION_SNIPPET,
     PLACE,
     LOOK,
     PATCHES,
+    SURFACE,
 ];
 pub(crate) const WEATHER: ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use loose_ground_weather",
     "../shaders/loose_ground_weather.wgsl"
 );
-pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 8] = [
+/// What lies on a surface that something else drew (`loose_ground_covered.wgsl`).
+pub(crate) const COVERED: ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use loose_ground_covered",
+    "../shaders/loose_ground_covered.wgsl"
+);
+pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 9] = [
     NOISE,
     gbuffer::SURFACE_SNIPPET,
     PLACE,
@@ -65,6 +79,7 @@ pub(crate) const COVER_SNIPPETS: [ShaderSnippet; 8] = [
     WEATHER,
     wind::SNIPPET,
     FLIES,
+    COVERED,
 ];
 
 /// Squares along a quarter of a patch, which one draw is.
@@ -106,12 +121,15 @@ fn cube_indices() -> Vec<u16> {
     indices
 }
 
+/// A port of the scene's layers.
+pub(crate) type LooseLayers = Opt<Value<Vec<Arc<Layer>>>>;
+
 /// The ports of [`SurfacePass`].
 #[derive(Clone, Copy)]
 pub struct SurfacePorts {
     targets: GBufferTargets,
     depth: Port<Texture>,
-    layers: Opt<Value<Vec<Arc<Layer>>>>,
+    layers: LooseLayers,
     wind: Port<Buffer>,
 }
 
@@ -175,14 +193,49 @@ pub(crate) fn texture_entry(
     }
 }
 
+/// What makes a drawer of the near surface: the fragments `fs_smooth` and
+/// `fs_cubes`, and what they write and bind.
+#[derive(Clone)]
+pub(crate) struct Drawer {
+    pub label: &'static str,
+    pub source: Cow<'static, str>,
+    pub snippets: Vec<ShaderSnippet>,
+    pub targets: Vec<Option<wgpu::ColorTargetState>>,
+    /// The layouts of group 1 and up.
+    pub groups: Vec<Option<wgpu::BindGroupLayout>>,
+}
+
+impl Drawer {
+    /// Into the G-buffer.
+    pub fn gbuffer() -> Self {
+        let mut snippets = SURFACE_SNIPPETS.to_vec();
+        snippets.push(gbuffer::OUTPUT_SNIPPET);
+        Self {
+            label: "loose ground surface",
+            source: Cow::Borrowed(include_str!("../shaders/loose_ground_gbuffer.wgsl")),
+            snippets,
+            targets: gbuffer::color_targets().to_vec(),
+            groups: Vec::new(),
+        }
+    }
+
+    /// What tells its programs from another's: the groups are what the text
+    /// binds.
+    fn key(&self, view: ViewDescription) -> impl std::hash::Hash {
+        let text: Vec<&'static str> = self.snippets.iter().map(|part| part.source).collect();
+        let formats = format!("{:?}", self.targets);
+        (self.label, self.source.clone(), text, formats, view)
+    }
+}
+
 impl SurfacePrograms {
-    pub(crate) fn build(device: &wgpu::Device, view: ViewDescription) -> Self {
+    pub(crate) fn build(device: &wgpu::Device, view: ViewDescription, drawer: &Drawer) -> Self {
         use wgpu::util::DeviceExt;
         let module = helio_core::shader::module_with(
             device,
-            "loose ground surface",
-            helio_core::include_wgsl!("../shaders/loose_ground_surface.wgsl"),
-            &SURFACE_SNIPPETS,
+            drawer.label,
+            &*drawer.source,
+            &drawer.snippets,
         );
         let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -195,9 +248,11 @@ impl SurfacePrograms {
                 buffer_entry(4, wgpu::ShaderStages::FRAGMENT, READ),
             ],
         });
+        let mut groups = vec![Some(&layout)];
+        groups.extend(drawer.groups.iter().map(Option::as_ref));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("loose ground surface"),
-            bind_group_layouts: &[Some(&layout)],
+            label: Some(drawer.label),
+            bind_group_layouts: &groups,
             immediate_size: 0,
         });
         let clip = [(
@@ -232,7 +287,7 @@ impl SurfacePrograms {
                             constants: &clip,
                             ..Default::default()
                         },
-                        targets: &gbuffer::color_targets(),
+                        targets: &drawer.targets,
                     }),
                     multiview_mask: None,
                     cache: None,
@@ -254,15 +309,99 @@ impl SurfacePrograms {
     }
 }
 
+/// Draws the layers near the eye, in a render pass of whichever phase.
+pub(crate) struct SurfaceDraw {
+    frame: SharedFrame,
+    view: ViewDescription,
+    drawer: Drawer,
+    programs: Option<Arc<Compiling<SurfacePrograms>>>,
+    groups: BTreeMap<u64, BindGroupSlot>,
+}
+
+impl SurfaceDraw {
+    pub fn new(frame: SharedFrame, view: ViewDescription, reach: Reach, drawer: Drawer) -> Self {
+        frame.lock().reach = Some(reach);
+        Self {
+            frame,
+            view,
+            drawer,
+            programs: None,
+            groups: BTreeMap::new(),
+        }
+    }
+
+    /// Without layers there is no loose ground, and none is kept.
+    pub fn draws_nothing(&mut self, scene: &SceneContent<'_>) -> bool {
+        let none = no_layers(scene);
+        if none {
+            self.frame.lock().clear();
+            self.groups.clear();
+        }
+        none
+    }
+
+    /// Whether its programs are not there yet: it is drawn as soon as it can be.
+    pub fn needs_frame(&self) -> bool {
+        self.programs
+            .as_ref()
+            .is_some_and(|it| it.ready().is_none())
+    }
+
+    pub fn prepare(&mut self, ctx: &PrepareContext<'_>, layers: Option<Arc<Vec<Arc<Layer>>>>) {
+        let frame = self.frame.of(ctx, layers);
+        self.groups.retain(|id, _| frame.layers.contains_key(id));
+        if !frame.layers.is_empty() && self.programs.is_none() {
+            let (view, drawer) = (self.view, self.drawer.clone());
+            self.programs = Some(Compiling::shared(
+                ctx.device,
+                drawer.key(view),
+                drawer.label,
+                move |device| SurfacePrograms::build(device, view, &drawer),
+            ));
+        }
+    }
+
+    /// Whether there is something to record.
+    pub fn draws(&self) -> bool {
+        let programs = self.programs.as_ref().and_then(|it| it.ready());
+        let frame = self.frame.lock();
+        programs.is_some() && frame.layers.values().any(|layer| layer.count > 0)
+    }
+
+    /// Records the draws; what the drawer binds itself is bound.
+    pub fn record(
+        &mut self,
+        pass: &mut RenderCmds<'_>,
+        device: &wgpu::Device,
+        camera: &wgpu::Buffer,
+        wind: &wgpu::Buffer,
+    ) {
+        let Some(programs) = self.programs.as_ref().and_then(|it| it.ready()) else {
+            return;
+        };
+        let frame = self.frame.lock();
+        for (id, layer) in frame.layers.iter().filter(|(_, layer)| layer.count > 0) {
+            let group = self.groups.entry(*id).or_default().buffers(
+                device,
+                &programs.layout,
+                "loose ground surface",
+                &[camera, &layer.uniform, &layer.draws, &layer.samples, wind],
+            );
+            let kind = usize::from(layer.cubes);
+            let (indices, count) = &programs.indices[kind];
+            pass.set_pipeline(&programs.pipelines[kind]);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(0..*count, 0, 0..layer.count);
+        }
+    }
+}
+
 /// Draws the layers near the eye into the G-buffer, over the ground.
 pub struct SurfacePass {
     decls: Vec<PortDecl>,
     io: SurfacePorts,
-    frame: SharedFrame,
-    view: ViewDescription,
-    reach: Reach,
-    programs: Option<Arc<Compiling<SurfacePrograms>>>,
-    groups: BTreeMap<u64, BindGroupSlot>,
+    draw: SurfaceDraw,
 }
 
 impl SurfacePass {
@@ -271,13 +410,17 @@ impl SurfacePass {
         Self {
             decls,
             io,
-            frame,
-            view,
-            reach,
-            programs: None,
-            groups: BTreeMap::new(),
+            draw: SurfaceDraw::new(frame, view, reach, Drawer::gbuffer()),
         }
     }
+}
+
+/// Whether the scene publishes no layer of loose ground.
+pub(crate) fn no_layers(scene: &SceneContent<'_>) -> bool {
+    scene
+        .scene_buffers()
+        .and_then(|buffers| buffers.payload(&LOOSE_LAYERS))
+        .is_none_or(|layers| layers.is_empty())
 }
 
 impl RenderPass for SurfacePass {
@@ -289,48 +432,24 @@ impl RenderPass for SurfacePass {
         &self.decls
     }
 
+    fn draws_nothing(&mut self, scene: &mut SceneContent<'_>) -> bool {
+        self.draw.draws_nothing(scene)
+    }
+
     fn needs_frame(&self) -> bool {
-        // Drawn as soon as it can be.
-        self.programs
-            .as_ref()
-            .is_some_and(|it| it.ready().is_none())
+        self.draw.needs_frame()
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let layers = ctx.try_value(self.io.layers);
-        let layers = layers.as_deref().map_or(&[][..], |layers| &layers[..]);
-        if !layers.is_empty() && self.programs.is_none() {
-            let view = self.view;
-            let key = ("loose ground surface", format!("{view:?}"));
-            self.programs = Some(Compiling::shared(
-                ctx.device,
-                key,
-                "loose ground surface",
-                move |device| SurfacePrograms::build(device, view),
-            ));
-        }
-        let mut frame = self.frame.lock();
-        frame.update(
-            (ctx.device, ctx.queue),
-            layers,
-            ctx.camera_data,
-            ctx.world_origin,
-            [ctx.width, ctx.height],
-            self.reach,
-        );
-        self.groups.retain(|id, _| frame.layers.contains_key(id));
+        self.draw.prepare(ctx, ctx.try_value(self.io.layers));
         Ok(())
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let frame = self.frame.lock();
-        if frame.layers.values().all(|layer| layer.count == 0) {
+        if !self.draw.draws() {
             return Ok(());
         }
-        let Some(programs) = self.programs.as_ref().and_then(|it| it.ready()) else {
-            return Ok(());
-        };
-        let camera = ctx.camera;
+        let (camera, device) = (ctx.camera, ctx.device);
         let wind = ctx.buffer(self.io.wind);
         let views = self.io.targets.ports().map(|port| ctx.view(port));
         let attachments = views.each_ref().map(|view| {
@@ -345,7 +464,6 @@ impl RenderPass for SurfacePass {
             })
         });
         let depth = ctx.view(self.io.depth);
-        let device = ctx.device;
         let mut cmds = ctx.graphics_cmds();
         let mut pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("loose ground"),
@@ -362,20 +480,7 @@ impl RenderPass for SurfacePass {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        for (id, layer) in frame.layers.iter().filter(|(_, layer)| layer.count > 0) {
-            let group = self.groups.entry(*id).or_default().buffers(
-                device,
-                &programs.layout,
-                "loose ground surface",
-                &[camera, &layer.uniform, &layer.draws, &layer.samples, &wind],
-            );
-            let kind = usize::from(layer.cubes);
-            let (indices, count) = &programs.indices[kind];
-            pass.set_pipeline(&programs.pipelines[kind]);
-            pass.set_bind_group(0, &group, &[]);
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(0..*count, 0, 0..layer.count);
-        }
+        self.draw.record(&mut pass, device, camera, &wind);
         Ok(())
     }
 }
@@ -390,6 +495,7 @@ pub struct CoverPorts {
     specular: Port<Texture>,
     velocity: Port<Texture>,
     wind: Port<Buffer>,
+    layers: LooseLayers,
 }
 
 impl Ports for CoverPorts {
@@ -402,6 +508,7 @@ impl Ports for CoverPorts {
             specular: io.read(gbuffer::SPECULAR.name, gbuffer::SPECULAR),
             velocity: io.read(gbuffer::VELOCITY.name, gbuffer::VELOCITY),
             wind: io.optional(wind::FRAME.name, wind::FRAME),
+            layers: io.payload(LOOSE_LAYERS),
         }
     }
 }
@@ -516,6 +623,11 @@ impl RenderPass for CoverPass {
         &self.decls
     }
 
+    /// Without layers there is no loose ground.
+    fn draws_nothing(&mut self, scene: &mut SceneContent<'_>) -> bool {
+        no_layers(scene)
+    }
+
     fn needs_frame(&self) -> bool {
         self.programs
             .as_ref()
@@ -523,7 +635,7 @@ impl RenderPass for CoverPass {
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let frame = self.frame.lock();
+        let frame = self.frame.of(ctx, ctx.try_value(self.io.layers));
         self.groups.retain(|id, _| frame.layers.contains_key(id));
         if !frame.layers.is_empty() && self.programs.is_none() {
             self.programs = Some(Compiling::shared(

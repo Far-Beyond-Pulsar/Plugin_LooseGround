@@ -50,7 +50,7 @@ struct LooseLayer {
     lapse: f32,
     deep: f32,
     most: u32,
-    /// The land around the eye, and 1 if `loose_lands` has the rest.
+    /// The land around the eye, and 1 if `loose_land_at` has the rest.
     near: vec4<f32>,
     /// How high the eye is over 0 of the heights, m.
     high: f32,
