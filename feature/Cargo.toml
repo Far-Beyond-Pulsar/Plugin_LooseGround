@@ -9,12 +9,22 @@ description = "Helio render feature: loose ground (snow, mud, sand), as a surfac
 helio-core = { workspace = true }
 helio-feature-api = { workspace = true }
 helio-frame-api = { workspace = true }
+helio-light-api = { workspace = true }
 helio-loose-ground-api = { workspace = true, features = ["frame"] }
+helio-mats = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 glam = { workspace = true }
 wgpu = { workspace = true }
 
 [dev-dependencies]
+# A frame of each pipeline, compared (`tests/like_deferred_gpu.rs`).
+helio = { workspace = true }
+helio-light-host = { workspace = true }
+helio-mats = { workspace = true, features = ["host-rows"] }
+helio-mesh-api = { workspace = true }
+helio-mesh-host = { workspace = true }
+helio-presets = { workspace = true }
+pulsar_scenedb = { workspace = true }
 naga = { workspace = true, features = ["wgsl-in"] }
 pollster = { workspace = true }
 

@@ -1,9 +1,9 @@
 //! What lies where nobody trod, from what the weather did to the land: as
 //! `helio_loose_ground_api::weather::Weathered::lies` says it, which a test
-//! compares. Whoever uses it binds the layer as `loose_layer` and the land all
-//! round a planet as `loose_lands`.
+//! compares. Whoever uses it binds the layer as `loose_layer` and gives a place of
+//! the land all round a planet (`loose_land_at`).
 
-/// Places along a face of `loose_lands`.
+/// Places along a face of the land.
 const LOOSE_LANDS: i32 = 49;
 const LOOSE_FREEZES: f32 = 273.15;
 const LOOSE_SUMMER: f32 = LOOSE_FREEZES + 10.0;
@@ -55,8 +55,8 @@ fn loose_land(face: u32, cell: vec2<i32>, part: vec2<f32>) -> vec3<f32> {
     let first = min(vec2<i32>(on), vec2<i32>(last - 1));
     let p = on - vec2<f32>(first);
     let at = (i32(face) * LOOSE_LANDS + first.y) * LOOSE_LANDS + first.x;
-    let low = mix(loose_lands[at].xyz, loose_lands[at + 1].xyz, p.x);
-    let high = mix(loose_lands[at + LOOSE_LANDS].xyz, loose_lands[at + LOOSE_LANDS + 1].xyz, p.x);
+    let low = mix(loose_land_at(at), loose_land_at(at + 1), p.x);
+    let high = mix(loose_land_at(at + LOOSE_LANDS), loose_land_at(at + LOOSE_LANDS + 1), p.x);
     return mix(low, high, p.y);
 }
 

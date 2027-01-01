@@ -53,7 +53,7 @@ The loose layer does not collide. A foot stands on the solid ground, or higher w
 
 ## What is seen
 
-- **Near (to about 40 m):** a drawer of the G-buffer phase draws the top of the layer as a surface over the ground, from tiles kept on the graphics card. Only changed tiles are sent.
+- **Near (to about 40 m):** a drawer of the G-buffer phase, or of the forward phase, draws the top of the layer as a surface over the ground, from tiles kept on the graphics card. Only changed tiles are sent.
 - **Farther:** a pass after the G-buffer covers what faces up with the substance's colour, roughness and normal. It is the same function, so near and far agree, and it works on meshes, voxels and plants alike.
 - The two overlap for a few metres, where the near surface sinks to nothing.
 - Not in the first version: the layer in the ray tracing scene. Up to 20 cm it matters little. Dunes are ground, so they are in it.

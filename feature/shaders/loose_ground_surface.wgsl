@@ -1,16 +1,8 @@
-//!use helio_prelude
-//!use frame_surface
-//!use gbuffer_output
-//!use frame_motion
-//!use loose_ground_place
-//!use loose_ground_noise
-//!use loose_ground_look
-//!use frame_wind
-//!use loose_ground_flies
-//!use loose_ground_patches
-//! The top of the loose ground near the eye, in the G-buffer: a quarter of a
-//! patch a draw, one surface through the middles of its cells
-//! (`vs_smooth`) or a small cube for each (`vs_cubes`).
+//! The top of the loose ground near the eye, for a drawer of whichever phase: a
+//! quarter of a patch a draw, one surface through the middles of its cells
+//! (`vs_smooth`, `loose_smooth`) or a small cube for each (`vs_cubes`,
+//! `loose_cubes`). The drawer's fragments (`loose_ground_gbuffer.wgsl`,
+//! `loose_ground_forward.wgsl`) write what these say.
 
 /// `frame::GpuDraw`.
 struct LooseDraw {
@@ -30,7 +22,7 @@ struct LooseDraw {
 @group(0) @binding(4) var<storage, read> wind: FrameWind;
 
 /// Squares along a quarter.
-const HALF: i32 = 32;
+const LOOSE_HALF: i32 = 32;
 struct LooseVertex {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -45,11 +37,11 @@ struct LooseVertex {
     @location(5) at: vec2<f32>,
 }
 
-fn quarter(slot: u32) -> vec2<i32> {
-    return vec2<i32>(i32((slot >> 30u) & 1u), i32(slot >> 31u)) * HALF;
+fn loose_quarter(slot: u32) -> vec2<i32> {
+    return vec2<i32>(i32((slot >> 30u) & 1u), i32(slot >> 31u)) * LOOSE_HALF;
 }
 
-fn nothing() -> LooseVertex {
+fn loose_nothing() -> LooseVertex {
     var out: LooseVertex;
     out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     return out;
@@ -63,10 +55,10 @@ fn vs_smooth(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
     // The low 6 bits each way, and whether it hangs down at the side.
     let on = vec2<i32>(i32(vertex & 63u), i32((vertex >> 6u) & 63u));
     let hangs = (vertex & 4096u) != 0u;
-    let at = quarter(draw.slot) + on;
+    let at = loose_quarter(draw.slot) + on;
     let here = sample_at(draw.slot, at);
     let top = bitcast<i32>(here.x);
-    if top < NOWHERE { return nothing(); }
+    if top < NOWHERE { return loose_nothing(); }
     let lies = loose_lies(here.y);
     let wide = f32(1u << level);
     let first = (draw.at * 64 + at) << vec2<u32>(level);
@@ -95,7 +87,7 @@ fn vs_smooth(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
 }
 
 /// How much sky a corner of a cube's top sees past the three cubes around it.
-fn corner_sky(slot: u32, at: vec2<i32>, corner: vec2<i32>, top: i32) -> f32 {
+fn loose_corner_sky(slot: u32, at: vec2<i32>, corner: vec2<i32>, top: i32) -> f32 {
     let out = corner * 2 - 1;
     let ways = array<vec2<i32>, 3>(vec2<i32>(out.x, 0), vec2<i32>(0, out.y), out);
     var hidden = 0.0;
@@ -115,7 +107,7 @@ fn vs_cubes(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let on = vec2<i32>(i32((vertex >> 4u) & 63u), i32((vertex >> 10u) & 63u)) - 1;
     let side = (vertex >> 2u) & 3u;
     let corner = vec2<i32>(i32(vertex & 1u), i32((vertex >> 1u) & 1u));
-    let at = quarter(draw.slot) + on;
+    let at = loose_quarter(draw.slot) + on;
     var here = sample_at(draw.slot, at);
     let lies = here.y;
     let ground = bitcast<i32>(here.x) - i32(lies & 0xffffu);
@@ -128,11 +120,11 @@ fn vs_cubes(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     var sky = 1.0 - 0.55 * clamp(sunk / 0.15, 0.0, 1.0);
     if side == 0u {
         // Its top.
-        if any(on < vec2<i32>(0)) || top == ground || ground < NOWHERE { return nothing(); }
-        sky *= corner_sky(draw.slot, at, corner, top);
+        if any(on < vec2<i32>(0)) || top == ground || ground < NOWHERE { return loose_nothing(); }
+        sky *= loose_corner_sky(draw.slot, at, corner, top);
     } else {
         let ahead = select(vec2<i32>(0, 1), vec2<i32>(1, 0), side == 1u);
-        if (side == 1u && on.y < 0) || (side == 2u && on.x < 0) { return nothing(); }
+        if (side == 1u && on.y < 0) || (side == 2u && on.x < 0) { return loose_nothing(); }
         let next = sample_at(draw.slot, at + ahead);
         let next_ground = bitcast<i32>(next.x) - i32(next.y & 0xffffu);
         let next_top = next_ground + cubes_high(next.y);
@@ -143,8 +135,8 @@ fn vs_cubes(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
         let foot = low;
         // The next level's cubes end elsewhere: down behind them.
         let edge = select(on.y, on.x, side == 1u);
-        if edge < 0 || edge == HALF - 1 { low = min(low, min(top, next_top) - (CUBE << level)); }
-        if high <= low || high < NOWHERE { return nothing(); }
+        if edge < 0 || edge == LOOSE_HALF - 1 { low = min(low, min(top, next_top) - (CUBE << level)); }
+        if high <= low || high < NOWHERE { return loose_nothing(); }
         if !own { shown = next.y; }
         step_to = ahead + corner.x * (vec2<i32>(1, 1) - ahead);
         // Darker toward its foot.
@@ -180,8 +172,13 @@ fn vs_cubes(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
 
 override HELIO_VIEW_CLIP: bool = false;
 
-@fragment
-fn fs_smooth(in: LooseVertex) -> GBufferOutput {
+/// What a pixel shows, and how it moved (`gbuffer_motion`).
+struct LooseShaded {
+    surface: SurfaceData,
+    motion: vec4<f32>,
+}
+
+fn loose_smooth(in: LooseVertex) -> LooseShaded {
     // Where hardly any lies the ground itself is seen, with what the cover
     // puts on it.
     if in.lies.x < 0.002 { discard; }
@@ -190,18 +187,17 @@ fn fs_smooth(in: LooseVertex) -> GBufferOutput {
     let wide = f32(1u << (draw.level_face & 0xffu));
     let there = loose_place(loose_layer.faces[draw.level_face >> 8u], in.cells, 0.0);
     let rises = spline(draw.slot, in.at, wide).yz / wide;
-    return shaded(in, there, loose_out(there, rises), pixel_wide);
+    return loose_shaded(in, there, loose_out(there, rises), pixel_wide);
 }
 
 /// It keeps every pixel, so that one behind another is not worked out.
-@fragment
-fn fs_cubes(in: LooseVertex) -> GBufferOutput {
+fn loose_cubes(in: LooseVertex) -> LooseShaded {
     let pixel_wide = max(length(fwidth(in.cells)), 1e-3);
     let there = loose_place(loose_layer.faces[draws[in.draw].level_face >> 8u], in.cells, 0.0);
-    return shaded(in, there, normalize(in.normal), pixel_wide);
+    return loose_shaded(in, there, normalize(in.normal), pixel_wide);
 }
 
-fn shaded(in: LooseVertex, there: LoosePlace, shape: vec3<f32>, pixel_wide: f32) -> GBufferOutput {
+fn loose_shaded(in: LooseVertex, there: LoosePlace, shape: vec3<f32>, pixel_wide: f32) -> LooseShaded {
     if HELIO_VIEW_CLIP && helio_view_clipped(cameras[0].view_info.y, cameras[0].clip_plane, in.world) { discard; }
     let f = loose_layer.faces[draws[in.draw].level_face >> 8u];
     let on = f.part + in.cells;
@@ -217,5 +213,5 @@ fn shaded(in: LooseVertex, there: LoosePlace, shape: vec3<f32>, pixel_wide: f32)
     let came = select(vec3<f32>(0.0), wind.scales[0].moved * wind.scales[0].size, flies > 0.3);
     let before = cameras[0].prev_view_proj * vec4<f32>(in.world - came, 1.0);
     let motion = gbuffer_motion(cameras[0].proj, cameras[0].view, in.clip.xy, in.clip.z, in.world, before, loose_layer.screen, 0u);
-    return gbuffer_output(surface, GBUFFER_TAG_PLAIN, motion);
+    return LooseShaded(surface, motion);
 }
