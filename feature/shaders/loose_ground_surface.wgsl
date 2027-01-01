@@ -216,6 +216,6 @@ fn shaded(in: LooseVertex, there: LoosePlace, shape: vec3<f32>, pixel_wide: f32)
     // Where grains hide the ground, what is seen there came with the air.
     let came = select(vec3<f32>(0.0), wind.scales[0].moved * wind.scales[0].size, flies > 0.3);
     let before = cameras[0].prev_view_proj * vec4<f32>(in.world - came, 1.0);
-    let motion = gbuffer_motion(cameras[0].proj, cameras[0].view, in.clip.xy, in.clip.z, in.world, before, loose_layer.screen, 0u);
+    let motion = gbuffer_motion(cameras[0].proj, in.clip.xy, in.clip.z, before, loose_layer.screen, 0u);
     return gbuffer_output(surface, GBUFFER_TAG_PLAIN, motion);
 }
