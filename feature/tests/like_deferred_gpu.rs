@@ -331,12 +331,8 @@ fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
     off.sum::<f64>() / a.len() as f64
 }
 
-/// The two pictures differ by rounding.
-fn assert_alike(a: &[u8], b: &[u8]) {
-    assert_alike_within(a, b, 0.002);
-}
-
-/// [`assert_alike`], with `most` of the pixels allowed to be off by over 8.
+/// The two pictures differ by rounding, with `most` of the pixels allowed to be
+/// off by over 8.
 fn assert_alike_within(a: &[u8], b: &[u8], most: f64) {
     let off: Vec<u8> = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).collect();
     let mean = mean_difference(a, b);
