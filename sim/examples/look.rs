@@ -231,6 +231,6 @@ fn draw(field: &Field, site: &Bumps, colour: [f64; 3], path: &str) {
         }
     }
     // A picture for who runs this, outside any project.
-    #[allow(clippy::disallowed_methods)]
+    #[expect(clippy::disallowed_methods)]
     std::fs::write(path, out).unwrap();
 }
