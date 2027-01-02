@@ -10,7 +10,6 @@ default = ["gpu"]
 # What draws it. A dedicated server builds the plugin without it: the ground
 # keeps marks, with nothing to show them.
 gpu = [
-    "dep:helio",
     "dep:helio-feature-api",
     "dep:helio-loose-ground-api",
     "dep:helio-pass-loose-ground",
@@ -31,7 +30,6 @@ rust-i18n = { workspace = true, optional = true }
 # The plugin gate and the builder its registrations go through.
 pulsar_plugins = { workspace = true }
 loose_ground_component = { path = "component", default-features = false }
-helio = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
 helio-loose-ground-api = { workspace = true, optional = true }
 helio-pass-loose-ground = { workspace = true, optional = true }

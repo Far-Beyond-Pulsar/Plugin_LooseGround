@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "Loose ground (pulsar.loose_ground): the component, and the marks that feet and wheels leave in it"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["serde_json"]
+
 [features]
 default = ["gpu"]
 # What a renderer is told. A dedicated server builds the marks without it.
