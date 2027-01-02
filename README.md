@@ -5,7 +5,19 @@ wheels press, that slides where it stands too steep, and that wind and water wil
 
 **State:** the ground keeps marks, on level ground and all the way round a planet, and shows them. Who walks
 in it is slowed down by how deep it sinks. A saved game has the
-marks. The plan is in `DESIGN.md`.
+marks.
+
+## Getting started
+
+1. Open your project in the Pulsar editor.
+2. Select the ground's object, or a planet, and use **Add Component** to add a `LooseGroundComponent`.
+3. Choose `substance` (Snow, Mud or Sand) and `depth`.
+4. Play the level and walk or drive over it.
+
+## What you need
+
+- [Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native). The plugin comes with its source (`plugins/vendor/loose_ground`), so there is nothing else to download. It is on by default. To turn it off for a project, add `"pulsar.loose_ground" = false` under `[plugins]` in the project's `Pulsar.toml`.
+- Something to leave marks: a character with a controller, or a vehicle.
 
 ## In a level
 
@@ -92,7 +104,11 @@ Not there yet: feet and wheels make no splash and leave no hole in the ice, ligh
 and on a graphics card that cannot trace rays only voxel terrain says where a roof is, so the floor under a roof of
 meshes gets wet.
 
-## The crates
+## For developers
+
+Pulsar-Native vendors this repository as a git submodule at `plugins/vendor/loose_ground`. It builds only inside a Pulsar-Native checkout. The plan is in `DESIGN.md`.
+
+### The crates
 
 | Crate | What |
 |---|---|
@@ -102,7 +118,7 @@ meshes gets wet.
 | `feature/` (`helio-pass-loose-ground`) | draws them: a surface near the eye, a cover over everything that is open to the sky, and the rain on all else |
 | `.` (`loose_ground_plugin`) | the root: registers the component, its systems, its settings and, with the feature `gpu`, what draws it |
 
-## How it is drawn
+### How it is drawn
 
 The surface is part of the G-buffer (`Geometry: Loose Ground`), so light and fog need nothing of their own. It is drawn
 from patches of 64 x 64 squares in four levels, to about 35 m, where it sinks into the ground. Its shading follows a
